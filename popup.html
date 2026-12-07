@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <h1 class="title">网页朗读助手</h1>
+
+    <div class="status-bar" id="statusBar">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">就绪</span>
+    </div>
+
+    <div class="text-preview" id="textPreview">
+      <div class="preview-label">提示 / 选中预览：</div>
+      <div class="preview-content" id="previewContent">可点「朗读正文」从头读，点「从光标处朗读」在网页上点选起始位置，或直接在网页文字上右键选择「从此处开始往下朗读」。</div>
+    </div>
+
+    <div class="controls primary-actions">
+      <button class="btn btn-primary" id="readPageBtn">
+        <span class="btn-icon">📄</span>
+        <span>朗读正文</span>
+      </button>
+      <button class="btn btn-accent" id="readFromCursorBtn">
+        <span class="btn-icon">🎯</span>
+        <span>从光标处朗读</span>
+      </button>
+    </div>
+
+    <div class="controls">
+      <button class="btn" id="playSelectedBtn" disabled>
+        <span class="btn-icon">▶</span>
+        <span>朗读选中文字</span>
+      </button>
+    </div>
+
+    <div class="controls secondary">
+      <button class="btn" id="pauseBtn" disabled>⏸ 暂停</button>
+      <button class="btn" id="resumeBtn" disabled>▶ 继续</button>
+      <button class="btn btn-danger" id="stopBtn" disabled>⏹ 停止</button>
+    </div>
+
+    <div class="slider-group">
+      <label class="slider-label">
+        <span>语速</span>
+        <span class="slider-value" id="rateValue">1.0x</span>
+      </label>
+      <input type="range" id="rateSlider" min="0.5" max="2" step="0.1" value="1">
+    </div>
+
+    <div class="slider-group">
+      <label class="slider-label">
+        <span>语音</span>
+      </label>
+      <select id="voiceSelect">
+        <option value="auto">自动选择最佳中文语音</option>
+      </select>
+    </div>
+
+    <div class="hint">
+      💡 快捷方式：在网页任意文字上点击右键 →「从此处开始往下朗读」，无需打开弹窗。
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
