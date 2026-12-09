@@ -6,10 +6,6 @@ const { STORAGE_KEYS, loadSettings, saveSettings } = self.TTSSettings;
 const TextEngine = self.TTSTextEngine;
 
 const MENU_READ_FROM_CURSOR = 'tts_read_from_cursor';
-const MENU_READ_ARTICLE = 'tts_read_article';
-const MENU_ADD_PAGE_TO_QUEUE = 'tts_add_page_to_queue';
-const MENU_ADD_LINK_TO_QUEUE = 'tts_add_link_to_queue';
-const MENU_OPEN_SIDEPANEL = 'tts_open_sidepanel';
 
 const CONTENT_FILES_JS = ['lib/settings.js', 'lib/text-engine.js', 'content.js'];
 const CONTENT_FILES_CSS = ['content.css'];
@@ -50,30 +46,11 @@ function createIdleSession() {
 
 function setupContextMenus() {
   chrome.contextMenus.removeAll(() => {
+    // 仅注册唯一一级右键菜单项，不生成二级子菜单，点击即从右键光标处往下朗读
     chrome.contextMenus.create({
       id: MENU_READ_FROM_CURSOR,
-      title: '从此处开始往下朗读',
-      contexts: ['page', 'selection']
-    });
-    chrome.contextMenus.create({
-      id: MENU_READ_ARTICLE,
-      title: '朗读网页正文（从头开始）',
-      contexts: ['page', 'selection']
-    });
-    chrome.contextMenus.create({
-      id: MENU_ADD_PAGE_TO_QUEUE,
-      title: '加入「稍后收听」播客队列',
-      contexts: ['page']
-    });
-    chrome.contextMenus.create({
-      id: MENU_ADD_LINK_TO_QUEUE,
-      title: '将该链接加入「稍后收听」队列',
-      contexts: ['link']
-    });
-    chrome.contextMenus.create({
-      id: MENU_OPEN_SIDEPANEL,
-      title: '打开播客队列与实时文稿侧边栏',
-      contexts: ['page', 'selection', 'action']
+      title: '网页朗读助手',
+      contexts: ['page', 'selection', 'link']
     });
   });
 }
@@ -403,27 +380,6 @@ async function addTabToQueue(tab) {
   });
 }
 
-async function addUrlToQueue(url) {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`抓取链接失败 (${resp.status})`);
-  const html = await resp.text();
-  const parsed = await sendToOffscreen({ type: 'OFFSCREEN_PARSE_HTML', html, url });
-  if (!parsed || !parsed.ok || !parsed.text) {
-    throw new Error(parsed && parsed.error ? parsed.error : '链接内容解析为空');
-  }
-  const settings = await loadSettings();
-  const records = TextEngine.splitDocIntoSentences(parsed.text, {
-    cleanUrls: settings.cleanUrls,
-    cleanCitations: settings.cleanCitations
-  });
-  const sentences = records.map(r => r.text);
-  return await addItemToQueue({
-    title: parsed.title || url,
-    url,
-    sentences
-  });
-}
-
 function pickChromeTtsVoice(voices, lang, preferredName, autoDetect) {
   if (!voices || voices.length === 0) return null;
   if (!autoDetect && preferredName && preferredName !== 'auto') {
@@ -653,46 +609,15 @@ async function speakQueueSentence(sessionId, index, charOffset = 0) {
 // ========== 右键菜单 & 全局快捷键处理 ==========
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (!tab || !tab.id || info.menuItemId !== MENU_READ_FROM_CURSOR) return;
   try {
-    if (info.menuItemId === MENU_OPEN_SIDEPANEL) {
-      if (tab && tab.windowId) {
-        await chrome.sidePanel.open({ windowId: tab.windowId });
-      }
-      return;
-    }
-
-    if (info.menuItemId === MENU_ADD_LINK_TO_QUEUE && info.linkUrl) {
-      await addUrlToQueue(info.linkUrl);
-      if (tab && tab.id) {
-        sendToTabWithInject(tab.id, { type: 'SHOW_NOTICE', message: '已将链接加入「稍后收听」播客队列' }).catch(() => {});
-      }
-      return;
-    }
-
-    if (!tab || !tab.id) return;
-
-    if (info.menuItemId === MENU_ADD_PAGE_TO_QUEUE) {
-      const added = await addTabToQueue(tab);
-      sendToTabWithInject(tab.id, {
-        type: 'SHOW_NOTICE',
-        message: `已加入播客队列：${added.title.slice(0, 24)}`
-      }).catch(() => {});
-      return;
-    }
-
     const settings = await loadSettings();
-    if (info.menuItemId === MENU_READ_FROM_CURSOR) {
-      await sendToTabWithInject(tab.id, { type: 'READ_FROM_LAST_CONTEXT', settings });
-    } else if (info.menuItemId === MENU_READ_ARTICLE) {
-      await sendToTabWithInject(tab.id, { type: 'READ_PAGE', settings });
-    }
+    await sendToTabWithInject(tab.id, { type: 'READ_FROM_LAST_CONTEXT', settings });
   } catch (e) {
-    if (tab && tab.id) {
-      sendToTabWithInject(tab.id, {
-        type: 'SHOW_NOTICE',
-        message: e && e.message ? e.message : '操作失败'
-      }).catch(() => {});
-    }
+    sendToTabWithInject(tab.id, {
+      type: 'SHOW_NOTICE',
+      message: e && e.message ? e.message : '操作失败'
+    }).catch(() => {});
   }
 });
 
