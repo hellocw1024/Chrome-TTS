@@ -49,7 +49,7 @@ function setupContextMenus() {
     // 仅注册唯一一级右键菜单项，不生成二级子菜单，点击即从右键光标处往下朗读
     chrome.contextMenus.create({
       id: MENU_READ_FROM_CURSOR,
-      title: '网页朗读助手',
+      title: '从此处开始往下朗读',
       contexts: ['page', 'selection', 'link']
     });
   });
