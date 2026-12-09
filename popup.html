@@ -6,63 +6,160 @@
 </head>
 <body>
   <div class="container">
-    <h1 class="title">网页朗读助手</h1>
+    <div class="header-row">
+      <div class="title-group">
+        <h1 class="title">网页朗读助手</h1>
+        <span class="ver-tag">V2.0</span>
+      </div>
+      <button type="button" class="sidepanel-btn" id="openSidePanelBtn" title="打开实时文稿与稍后收听队列">
+        ☰ 文稿与队列
+      </button>
+    </div>
 
     <div class="status-bar" id="statusBar">
       <span class="dot" id="statusDot"></span>
-      <span id="statusText">就绪</span>
+      <span class="status-text" id="statusText">就绪</span>
+      <span class="status-meta" id="statusMeta"></span>
     </div>
 
     <div class="text-preview" id="textPreview">
-      <div class="preview-label">提示 / 选中预览：</div>
-      <div class="preview-content" id="previewContent">可点「朗读正文」从头读，点「从光标处朗读」在网页上点选起始位置，或直接在网页文字上右键选择「从此处开始往下朗读」。</div>
+      <div class="preview-content" id="previewContent">点「朗读正文」从头读，点「从光标处朗读」点选起点，或直接划词点击气泡开读。</div>
     </div>
 
     <div class="controls primary-actions">
-      <button class="btn btn-primary" id="readPageBtn">
-        <span class="btn-icon">📄</span>
-        <span>朗读正文</span>
+      <button type="button" class="btn btn-primary" id="readPageBtn">
+        <span>📄</span><span>朗读正文</span>
       </button>
-      <button class="btn btn-accent" id="readFromCursorBtn">
-        <span class="btn-icon">🎯</span>
-        <span>从光标处朗读</span>
+      <button type="button" class="btn btn-accent" id="readFromCursorBtn">
+        <span>🎯</span><span>从光标处朗读</span>
       </button>
     </div>
 
     <div class="controls">
-      <button class="btn" id="playSelectedBtn" disabled>
-        <span class="btn-icon">▶</span>
-        <span>朗读选中文字</span>
+      <button type="button" class="btn" id="playSelectedBtn" disabled>
+        <span>▶</span><span>朗读选中</span>
+      </button>
+      <button type="button" class="btn" id="addQueueBtn">
+        <span>+</span><span>稍后收听</span>
       </button>
     </div>
 
-    <div class="controls secondary">
-      <button class="btn" id="pauseBtn" disabled>⏸ 暂停</button>
-      <button class="btn" id="resumeBtn" disabled>▶ 继续</button>
-      <button class="btn btn-danger" id="stopBtn" disabled>⏹ 停止</button>
+    <div class="controls playback-bar">
+      <button type="button" class="btn btn-icon-only" id="prevBtn" title="上一句" disabled>⏮</button>
+      <button type="button" class="btn" id="pauseBtn" disabled>⏸ 暂停</button>
+      <button type="button" class="btn" id="resumeBtn" disabled>▶ 继续</button>
+      <button type="button" class="btn btn-icon-only" id="nextBtn" title="下一句" disabled>⏭</button>
+      <button type="button" class="btn btn-danger btn-icon-only" id="stopBtn" title="停止" disabled>⏹</button>
     </div>
 
-    <div class="slider-group">
-      <label class="slider-label">
-        <span>语速</span>
-        <span class="slider-value" id="rateValue">1.0x</span>
-      </label>
-      <input type="range" id="rateSlider" min="0.5" max="2" step="0.1" value="1">
+    <div class="section-card">
+      <div class="engine-row">
+        <span class="field-label">语音引擎</span>
+        <div class="segmented" id="engineSwitch">
+          <button type="button" class="seg-btn active" data-engine="native">系统语音</button>
+          <button type="button" class="seg-btn" data-engine="openai">AI 语音</button>
+        </div>
+      </div>
+
+      <div class="slider-group">
+        <label class="slider-label">
+          <span>语速（即时生效）</span>
+          <span class="slider-value" id="rateValue">1.0x</span>
+        </label>
+        <input type="range" id="rateSlider" min="0.5" max="2.5" step="0.1" value="1">
+      </div>
+
+      <!-- 系统本地语音配置 -->
+      <div id="nativeVoiceBox">
+        <div class="field-group">
+          <label class="slider-label" for="voiceSelect"><span>系统语音</span></label>
+          <select id="voiceSelect">
+            <option value="auto">自动选择最佳中文语音</option>
+          </select>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="autoDetectLangCheck" checked>
+          <span>自动中英切音（英文句自动切英语语音）</span>
+        </label>
+      </div>
+
+      <!-- OpenAI 兼容 AI TTS 配置 -->
+      <div id="aiVoiceBox" hidden>
+        <div class="field-group">
+          <label class="slider-label" for="aiBaseUrlInput">
+            <span>API Base URL</span>
+            <span class="mini-hint">支持 OpenAI / 本地 Kokoro 网关</span>
+          </label>
+          <input type="url" id="aiBaseUrlInput" class="text-input" placeholder="https://api.openai.com/v1">
+        </div>
+        <div class="field-group">
+          <label class="slider-label" for="aiApiKeyInput">
+            <span>API Key（本地网关可留空）</span>
+          </label>
+          <input type="password" id="aiApiKeyInput" class="text-input" placeholder="sk-... 或留空">
+        </div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="slider-label" for="aiModelInput"><span>Model</span></label>
+            <input type="text" id="aiModelInput" class="text-input" placeholder="tts-1">
+          </div>
+          <div class="field-group">
+            <label class="slider-label" for="aiVoiceInput"><span>Voice</span></label>
+            <input type="text" id="aiVoiceInput" class="text-input" placeholder="alloy">
+          </div>
+        </div>
+        <div class="ai-test-row">
+          <label class="check-row compact">
+            <input type="checkbox" id="aiFallbackCheck" checked>
+            <span>失败自动降级系统语音</span>
+          </label>
+          <button type="button" class="btn btn-mini" id="testAiBtn">🔊 测试连通</button>
+        </div>
+        <div class="test-result" id="aiTestResult" hidden></div>
+      </div>
     </div>
 
-    <div class="slider-group">
-      <label class="slider-label">
-        <span>语音</span>
-      </label>
-      <select id="voiceSelect">
-        <option value="auto">自动选择最佳中文语音</option>
-      </select>
-    </div>
+    <details class="prefs-details">
+      <summary class="prefs-summary">听觉清洗与交互偏好</summary>
+      <div class="prefs-body">
+        <div class="field-group inline-field">
+          <label class="field-label" for="codeBlockSelect">代码块处理</label>
+          <select id="codeBlockSelect" class="compact-select">
+            <option value="announce">一句话提示跳过</option>
+            <option value="skip">静默跳过</option>
+            <option value="read">照常朗读</option>
+          </select>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="cleanUrlsCheck" checked>
+          <span>简化网页长 URL 链接</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="cleanCitationsCheck" checked>
+          <span>过滤文献引用角标 [1][2]</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="selectionBubbleCheck" checked>
+          <span>划词后显示迷你朗读气泡</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="spotlightCheck">
+          <span>专注聚光灯模式（压暗周围区域）</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="autoResumeCheck" checked>
+          <span>长文断点续听提示</span>
+        </label>
+      </div>
+    </details>
 
     <div class="hint">
-      💡 快捷方式：在网页任意文字上点击右键 →「从此处开始往下朗读」，无需打开弹窗。
+      快捷键：<code>Alt+R</code> 朗读/暂停 · <code>Space</code> 暂停 · <code>←/→</code> 上下句 · <code>[/]</code> 调倍速 · <code>Alt+点击</code> 正文跳转
     </div>
   </div>
+
+  <script src="lib/settings.js"></script>
+  <script src="lib/text-engine.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

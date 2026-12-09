@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>网页朗读助手 · 文稿与播客队列</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="sp-app">
+    <header class="sp-header">
+      <div class="sp-brand">
+        <span class="sp-title">网页朗读助手</span>
+        <span class="sp-badge" id="engineBadge">系统语音</span>
+      </div>
+      <div class="sp-tabs" role="tablist">
+        <button type="button" class="sp-tab active" data-tab="transcript">实时文稿</button>
+        <button type="button" class="sp-tab" data-tab="queue">
+          稍后收听 <span class="sp-count" id="queueCount">0</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="sp-main">
+      <!-- Tab 1: 实时同步文稿 -->
+      <section class="sp-panel active" id="panelTranscript">
+        <div class="sp-source-bar" id="sourceBar" hidden>
+          <div class="sp-source-meta">
+            <div class="sp-source-title" id="sourceTitle"></div>
+            <div class="sp-source-sub" id="sourceSub"></div>
+          </div>
+          <button type="button" class="sp-mini-btn" id="focusTabBtn" title="切换到原网页">定位网页</button>
+        </div>
+
+        <div class="sp-list" id="transcriptList"></div>
+
+        <div class="sp-empty" id="transcriptEmpty">
+          <p class="sp-empty-title">当前没有正在朗读的文章</p>
+          <p class="sp-empty-desc">开始朗读网页或播放队列中的文章后，这里会实时同步显示全文，点击任意一句即可跳转。</p>
+          <button type="button" class="sp-primary-btn" id="readCurrentTabBtn">📄 朗读当前网页正文</button>
+        </div>
+      </section>
+
+      <!-- Tab 2: 稍后收听播客队列 -->
+      <section class="sp-panel" id="panelQueue">
+        <div class="sp-queue-toolbar">
+          <button type="button" class="sp-primary-btn" id="addCurrentPageBtn">+ 加入当前网页</button>
+          <button type="button" class="sp-mini-btn" id="clearFinishedBtn">清理已完成</button>
+        </div>
+        <div class="sp-notice" id="queueNotice" hidden></div>
+        <div class="sp-list" id="queueList"></div>
+        <div class="sp-empty" id="queueEmpty">
+          <p class="sp-empty-title">稍后收听队列为空</p>
+          <p class="sp-empty-desc">点击上方「加入当前网页」，或在网页/链接上右键选择「加入稍后收听队列」，即可像播客一样跨页面连续收听。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="sp-player" id="playerBar">
+      <div class="sp-progress-wrap" id="progressTrack" title="点击跳转到对应位置">
+        <div class="sp-progress-fill" id="progressFill"></div>
+      </div>
+      <div class="sp-player-row">
+        <div class="sp-player-btns">
+          <button type="button" class="sp-icon-btn" id="spPrevBtn" title="上一句" disabled>⏮</button>
+          <button type="button" class="sp-icon-btn primary" id="spPlayPauseBtn" title="暂停/继续" disabled>▶</button>
+          <button type="button" class="sp-icon-btn" id="spNextBtn" title="下一句" disabled>⏭</button>
+          <button type="button" class="sp-icon-btn" id="spStopBtn" title="停止" disabled>⏹</button>
+        </div>
+        <div class="sp-player-info">
+          <span id="spProgressText">就绪</span>
+          <div class="sp-rate-wrap" id="spRateWrap">
+            <div class="sp-rate-stepper" id="spRateStepper">
+              <button type="button" class="sp-rate-step" id="spRateDecBtn" title="减速">−</button>
+              <button type="button" class="sp-rate-val" id="spRateBtn" title="点击展开精调面板 · 双击重置 1.0x · 滚轮双向换档">1.0x</button>
+              <button type="button" class="sp-rate-step" id="spRateIncBtn" title="加速">+</button>
+            </div>
+            <div class="sp-rate-popover" id="spRatePopover" hidden>
+              <div class="sp-rate-pop-head">
+                <span class="sp-rate-pop-title" id="spRatePopTitle">语速 1.0x</span>
+                <button type="button" class="sp-rate-reset" id="spRateResetBtn">重置 1.0x</button>
+              </div>
+              <input type="range" class="sp-rate-slider" id="spRateSlider" min="0.5" max="2.5" step="0.05" value="1">
+            </div>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script src="lib/settings.js"></script>
+  <script src="lib/text-engine.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

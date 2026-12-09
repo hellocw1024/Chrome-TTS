@@ -1,11 +1,40 @@
 {
   "manifest_version": 3,
   "name": "网页朗读助手",
-  "version": "1.1.0",
-  "description": "用自然的本地语音朗读网页文字，支持自动识别正文从头朗读、从鼠标光标位置往下朗读、选中文本朗读。",
-  "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
+  "version": "2.0.0",
+  "description": "播客级网页朗读助手：支持系统自动中英切音与 OpenAI 兼容 AI 语音预加载、实时同步跟随光标、悬浮灵动岛控制、听觉清洗、断点续听与跨页播客队列。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "contextMenus",
+    "sidePanel",
+    "offscreen",
+    "tts"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "commands": {
+    "toggle-read-page": {
+      "suggested_key": {
+        "default": "Alt+R"
+      },
+      "description": "一键朗读或暂停/继续当前网页正文"
+    },
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "打开播客队列与实时同步文稿侧边栏"
+    }
   },
   "action": {
     "default_popup": "popup.html",
@@ -24,7 +53,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "js": ["lib/settings.js", "lib/text-engine.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }
