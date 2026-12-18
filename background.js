@@ -44,14 +44,34 @@ function createIdleSession() {
 
 // ========== 右键菜单 & 侧边栏初始化 ==========
 
+let menuSetupRunning = false;
+let menuSetupPending = false;
+
 function setupContextMenus() {
+  if (menuSetupRunning) {
+    menuSetupPending = true;
+    return;
+  }
+  menuSetupRunning = true;
+  menuSetupPending = false;
+
   chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
     // 仅注册唯一一级右键菜单项，不生成二级子菜单，点击即从右键光标处往下朗读
-    chrome.contextMenus.create({
-      id: MENU_READ_FROM_CURSOR,
-      title: '从此处开始往下朗读',
-      contexts: ['page', 'selection', 'link']
-    });
+    chrome.contextMenus.create(
+      {
+        id: MENU_READ_FROM_CURSOR,
+        title: '从此处开始往下朗读',
+        contexts: ['page', 'selection', 'link']
+      },
+      () => {
+        void chrome.runtime.lastError;
+        menuSetupRunning = false;
+        if (menuSetupPending) {
+          setupContextMenus();
+        }
+      }
+    );
   });
 }
 

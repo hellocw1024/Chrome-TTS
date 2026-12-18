@@ -140,10 +140,23 @@
     }
   }
 
+  function isXUrl(url) {
+    if (!url) return false;
+    try {
+      const host = new URL(url).hostname;
+      return /(^|\.)(x\.com|twitter\.com)$/i.test(host);
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function loadSelectedText() {
     try {
       const tab = await getActiveTab();
       if (!tab || !tab.id) return;
+      if ($('xActionsRow')) {
+        $('xActionsRow').hidden = !isXUrl(tab.url);
+      }
       const response = await sendMessageWithInject(tab.id, { type: 'GET_SELECTED_TEXT' });
       if (response && response.text) {
         $('previewContent').textContent = response.text.slice(0, 180) + (response.text.length > 180 ? '...' : '');
@@ -271,6 +284,21 @@
         $('previewContent').textContent = `⚠️ ${(res && res.error) || '加入队列失败'}`;
       }
     });
+
+    if ($('copyXPostBtn')) {
+      $('copyXPostBtn').addEventListener('click', async () => {
+        const tab = await getActiveTab();
+        if (!tab || !tab.id) return;
+        $('copyXPostBtn').disabled = true;
+        const res = await sendMessageWithInject(tab.id, { type: 'COPY_X_POST' });
+        $('copyXPostBtn').disabled = false;
+        if (res && res.ok) {
+          $('previewContent').textContent = `✅ 已复制 X 贴文正文（${res.length} 字）：${res.preview || ''}`;
+        } else {
+          $('previewContent').textContent = `⚠️ ${(res && res.error) || '未检测到可复制的 X 贴文正文'}`;
+        }
+      });
+    }
 
     $('prevBtn').addEventListener('click', () => sendBg({ type: 'BG_PREV' }));
     $('nextBtn').addEventListener('click', () => sendBg({ type: 'BG_NEXT' }));

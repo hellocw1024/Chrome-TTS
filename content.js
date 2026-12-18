@@ -37,6 +37,8 @@
   let sentences = [];
   let currentReadingSource = 'article'; // 'article' | 'point' | 'selection'
   let readingStartUrl = '';
+  let pauseAfterIndex = -1;             // X 贴文正文末尾句索引，读完该句后自动暂停等待确认
+  let awaitingContinueConfirm = false;  // 是否正等待用户确认继续朗读正文以下内容
 
   // 可靠暂停与断点重读偏移（基于 spokenText 字符索引）
   let activeSpokenIndex = 0;
@@ -90,6 +92,8 @@
   let resumeToastEl = null;
   let resumeToastTimer = null;
   let selectionBubbleTimer = null;
+  let xCopyFabEl = null;
+  let xFabCheckTimer = null;
 
   const IGNORED_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'IFRAME', 'CANVAS',
@@ -151,6 +155,7 @@
     if (settings.autoResumePrompt) {
       setTimeout(() => checkResumeBookmarkPrompt(), 800);
     }
+    initXQuickCopyFab();
   }
 
   function persistSettingPatch(patch) {
@@ -725,6 +730,295 @@
       text: `${firstDoc.text}\n${secondDoc.text}`,
       runs: mergedRuns,
       codeNotices: mergedNotices
+    };
+  }
+
+  // ========== X (Twitter) 贴文正文识别、分段与快捷复制 ==========
+
+  function isXSite() {
+    if (window.__ttsForceXMode) return true;
+    const host = (window.location && window.location.hostname) || '';
+    return /(^|\.)(x\.com|twitter\.com)$/i.test(host);
+  }
+
+  function getXStatusIdFromUrl() {
+    const pathname = (window.location && window.location.pathname) || '';
+    const m = pathname.match(/\/(?:status|article)\/(\d+)/i);
+    return m ? m[1] : '';
+  }
+
+  function getDirectTweetTextElements(tweetArticle) {
+    if (!tweetArticle) return [];
+    const all = Array.from(tweetArticle.querySelectorAll('[data-testid="tweetText"]'))
+      .filter(el => isElementVisible(el));
+    if (all.length <= 1) return all;
+    // 排除嵌套引用贴文（Quote Tweet）内的 tweetText，保留主贴文本身
+    const primary = all.filter((el) => {
+      let cur = el.parentElement;
+      while (cur && cur !== tweetArticle) {
+        if (cur.getAttribute('role') === 'link' || cur.getAttribute('data-testid') === 'quoteTweet') {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      return true;
+    });
+    return primary.length > 0 ? primary : [all[0]];
+  }
+
+  function findFocalXPost(startPoint = null) {
+    if (!isXSite()) return null;
+
+    const primaryRoot = document.querySelector('[data-testid="primaryColumn"]') || document;
+    const statusId = getXStatusIdFromUrl();
+
+    // 1. 优先识别页面中的主贴文（按 statusId 或长文章视图定位）
+    let pageFocalArticle = null;
+    const articleView = primaryRoot.querySelector('[data-testid="twitterArticleReadView"]');
+    if (articleView && isElementVisible(articleView)) {
+      pageFocalArticle = articleView.closest('article[data-testid="tweet"]') || articleView;
+    }
+
+    const visibleTweets = Array.from(primaryRoot.querySelectorAll('article[data-testid="tweet"]'))
+      .filter(el => isElementVisible(el));
+
+    if (!pageFocalArticle && statusId && visibleTweets.length > 0) {
+      // 优先匹配带时间戳链接或分析链接的主贴文
+      pageFocalArticle = visibleTweets.find((t) =>
+        Boolean(t.querySelector(`a[href*="/status/${statusId}/analytics"], a[href*="/status/${statusId}"] time`))
+      ) || visibleTweets.find((t) =>
+        Boolean(t.querySelector(`a[href*="/status/${statusId}"]`))
+      ) || null;
+    }
+
+    if (!pageFocalArticle && visibleTweets.length > 0) {
+      pageFocalArticle = visibleTweets[0];
+    }
+
+    // 2. 若用户通过右键/点选指定了起读点
+    if (startPoint && startPoint.node) {
+      const startEl = startPoint.node.nodeType === Node.ELEMENT_NODE
+        ? startPoint.node
+        : startPoint.node.parentElement;
+      const clickedArticle = startEl && startEl.closest
+        ? startEl.closest('article[data-testid="tweet"], [data-testid="twitterArticleReadView"]')
+        : null;
+
+      if (clickedArticle) {
+        // 详情页中，若用户点击在主贴文下方的评论区，则直接正常往下读，不再触发“正文结束暂停”
+        const isBelowPageFocal = Boolean(
+          statusId &&
+          pageFocalArticle &&
+          clickedArticle !== pageFocalArticle &&
+          !pageFocalArticle.contains(clickedArticle) &&
+          (pageFocalArticle.compareDocumentPosition(clickedArticle) & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+        return {
+          container: clickedArticle,
+          isReplyStart: isBelowPageFocal,
+          primaryRoot
+        };
+      }
+    }
+
+    if (!pageFocalArticle) return null;
+    return {
+      container: pageFocalArticle,
+      isReplyStart: false,
+      primaryRoot
+    };
+  }
+
+  function extractCleanNodeTextWithEmoji(root) {
+    if (!root) return '';
+    let out = '';
+
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        out += node.nodeValue || '';
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (isOwnUiElement(node) || !isElementVisible(node)) return;
+
+      const tag = node.tagName;
+      if (tag === 'BR') {
+        out += '\n';
+        return;
+      }
+      if (tag === 'IMG') {
+        const alt = node.getAttribute('alt');
+        if (alt) out += alt;
+        return;
+      }
+      if (IGNORED_TAGS.has(tag)) return;
+
+      const isBlock = BLOCK_TAGS.has(tag) && tag !== 'BR';
+      if (isBlock && out.length > 0 && !out.endsWith('\n')) {
+        out += '\n';
+      }
+      for (let i = 0; i < node.childNodes.length; i++) {
+        walk(node.childNodes[i]);
+      }
+      if (isBlock && out.length > 0 && !out.endsWith('\n')) {
+        out += '\n';
+      }
+    };
+
+    walk(root);
+    return out
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n[ \t]+/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function extractXPostBodyText(point = null) {
+    const focal = findFocalXPost(point);
+    if (!focal || !focal.container) return '';
+
+    const container = focal.container;
+    // 1. X 长文章（X Articles）
+    const richView = container.matches('[data-testid="twitterArticleRichTextView"]')
+      ? container
+      : container.querySelector('[data-testid="twitterArticleRichTextView"]');
+
+    if (richView && isElementVisible(richView)) {
+      const titleEl = container.querySelector('[data-testid="twitter-article-title"]') ||
+        document.querySelector('[data-testid="twitter-article-title"]');
+      const title = titleEl && isElementVisible(titleEl) ? extractCleanNodeTextWithEmoji(titleEl) : '';
+      const body = extractCleanNodeTextWithEmoji(richView);
+      if (title && body && !body.startsWith(title)) {
+        return `${title}\n\n${body}`;
+      }
+      return body || title;
+    }
+
+    // 2. 标准 X 贴文
+    const tweetTexts = getDirectTweetTextElements(container);
+    if (tweetTexts.length > 0) {
+      return tweetTexts
+        .map(el => extractCleanNodeTextWithEmoji(el))
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+    }
+
+    return '';
+  }
+
+  async function copyTextToClipboard(text) {
+    if (!text) return false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function copyXPostBody(point = null) {
+    const text = extractXPostBodyText(point);
+    if (!text) {
+      showTransientNotice('未检测到可复制的 X 贴文正文');
+      return { ok: false, error: '未检测到可复制的 X 贴文正文' };
+    }
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      showTransientNotice(`✅ 已复制 X 贴文正文（${text.length} 字）`);
+      return { ok: true, length: text.length, preview: text.slice(0, 60) };
+    }
+    showTransientNotice('复制失败，请检查页面剪贴板权限');
+    return { ok: false, error: '剪贴板写入失败' };
+  }
+
+  function extractSingleXTweetDoc(tweetEl, startPoint = null) {
+    if (!tweetEl) return { text: '', runs: [], codeNotices: [] };
+
+    const richView = tweetEl.matches('[data-testid="twitterArticleRichTextView"]')
+      ? tweetEl
+      : tweetEl.querySelector('[data-testid="twitterArticleRichTextView"]');
+
+    if (richView && isElementVisible(richView)) {
+      const titleEl = tweetEl.querySelector('[data-testid="twitter-article-title"]') ||
+        document.querySelector('[data-testid="twitter-article-title"]');
+      const hasStart = Boolean(startPoint && startPoint.node);
+      const startInTitle = hasStart && titleEl && titleEl.contains(startPoint.node);
+      const startInBody = hasStart && richView.contains(startPoint.node);
+
+      let titleDoc = { text: '', runs: [], codeNotices: [] };
+      if (titleEl && isElementVisible(titleEl) && (!hasStart || startInTitle)) {
+        titleDoc = extractReadableDoc(titleEl, startInTitle ? startPoint : null);
+      }
+      const bodyDoc = extractReadableDoc(richView, startInBody ? startPoint : null);
+      return concatDocsWithNewline(titleDoc, bodyDoc);
+    }
+
+    const tweetTexts = getDirectTweetTextElements(tweetEl);
+    if (tweetTexts.length > 0) {
+      let combined = { text: '', runs: [], codeNotices: [] };
+      let started = !(startPoint && startPoint.node);
+      for (const tt of tweetTexts) {
+        if (!started) {
+          if (tt.contains(startPoint.node)) {
+            started = true;
+            combined = concatDocsWithNewline(combined, extractReadableDoc(tt, startPoint));
+          } else if (startPoint.node.compareDocumentPosition(tt) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            started = true;
+            combined = concatDocsWithNewline(combined, extractReadableDoc(tt, null));
+          }
+        } else {
+          combined = concatDocsWithNewline(combined, extractReadableDoc(tt, null));
+        }
+      }
+      if (combined.text) return combined;
+    }
+
+    return extractReadableDoc(tweetEl, startPoint);
+  }
+
+  // 提取 X 贴文的正文与下方评论区，用于在正文结束后自动暂停等待用户确认
+  function extractXPostReadingPlan(startPoint = null) {
+    const focal = findFocalXPost(startPoint);
+    if (!focal || !focal.container) return null;
+
+    const bodyDoc = extractSingleXTweetDoc(focal.container, startPoint);
+    if (!bodyDoc || !bodyDoc.text) return null;
+
+    const allTweets = Array.from(focal.primaryRoot.querySelectorAll('article[data-testid="tweet"]'))
+      .filter(el => isElementVisible(el));
+
+    let belowDoc = { text: '', runs: [], codeNotices: [] };
+    for (const t of allTweets) {
+      if (t === focal.container || focal.container.contains(t)) continue;
+      if (focal.container.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        const replyDoc = extractSingleXTweetDoc(t, null);
+        if (replyDoc && replyDoc.text) {
+          belowDoc = concatDocsWithNewline(belowDoc, replyDoc);
+        }
+      }
+    }
+
+    return {
+      bodyDoc,
+      belowDoc,
+      shouldPauseAfterBody: !focal.isReplyStart && Boolean(belowDoc.text)
     };
   }
 
@@ -1385,6 +1679,111 @@
     .toast-close:hover {
       color: #fff;
     }
+
+    /* X 贴文正文朗读完毕确认条 */
+    .cap-confirm-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: rgba(217, 119, 6, 0.12);
+      border: 1px solid rgba(217, 119, 6, 0.30);
+      font-size: 12px;
+    }
+    .cap-confirm-bar[hidden] {
+      display: none;
+    }
+    .capsule.dark .cap-confirm-bar {
+      background: rgba(217, 119, 6, 0.20);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    .cap-confirm-msg {
+      font-weight: 500;
+      color: #92400e;
+    }
+    .capsule.dark .cap-confirm-msg {
+      color: #fde68a;
+    }
+    .cap-confirm-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .confirm-primary-btn {
+      appearance: none;
+      border: none;
+      background: #1a73e8;
+      color: #fff;
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .confirm-primary-btn:hover {
+      background: #1557b0;
+    }
+    .confirm-stop-btn {
+      appearance: none;
+      border: 1px solid rgba(15, 23, 42, 0.16);
+      background: transparent;
+      color: inherit;
+      border-radius: 7px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .capsule.dark .confirm-stop-btn {
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+    .confirm-stop-btn:hover {
+      background: rgba(15, 23, 42, 0.06);
+    }
+
+    /* X 贴文页右下角快速复制悬浮按钮 */
+    .x-copy-fab {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      pointer-events: auto;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.94);
+      color: #111827;
+      border: 1px solid rgba(15, 23, 42, 0.14);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: transform 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .x-copy-fab.dark {
+      background: rgba(24, 28, 38, 0.92);
+      color: #f1f5f9;
+      border-color: rgba(255, 255, 255, 0.16);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    }
+    .x-copy-fab:hover {
+      border-color: #1a73e8;
+      color: #1a73e8;
+      transform: translateY(-1px);
+    }
+    .x-copy-fab.dark:hover {
+      border-color: #60a5fa;
+      color: #93c5fd;
+    }
   `;
 
   function ensureUiHost() {
@@ -1414,6 +1813,53 @@
       capsuleEl.parentNode.removeChild(capsuleEl);
     }
     capsuleEl = null;
+    updateXQuickCopyFab();
+  }
+
+  function removeXQuickCopyFab() {
+    if (xCopyFabEl && xCopyFabEl.parentNode) {
+      xCopyFabEl.parentNode.removeChild(xCopyFabEl);
+    }
+    xCopyFabEl = null;
+  }
+
+  function shouldShowXQuickCopyFab() {
+    if (!isXSite()) return false;
+    if (state !== 'idle' || pickModeActive) return false;
+    const hasPostRoute = Boolean(getXStatusIdFromUrl());
+    const hasArticleView = Boolean(document.querySelector('[data-testid="twitterArticleReadView"]'));
+    if (!hasPostRoute && !hasArticleView) return false;
+    return Boolean(extractXPostBodyText(null));
+  }
+
+  function updateXQuickCopyFab() {
+    if (!shouldShowXQuickCopyFab()) {
+      removeXQuickCopyFab();
+      return;
+    }
+    const shadow = ensureUiHost();
+    if (!xCopyFabEl || !xCopyFabEl.isConnected) {
+      xCopyFabEl = document.createElement('button');
+      xCopyFabEl.type = 'button';
+      xCopyFabEl.className = 'x-copy-fab';
+      xCopyFabEl.title = '一键复制当前 X 贴文正文（不含评论与统计）';
+      xCopyFabEl.textContent = '📋 复制贴文正文';
+      xCopyFabEl.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        copyXPostBody(null);
+      });
+      shadow.appendChild(xCopyFabEl);
+    }
+    xCopyFabEl.classList.toggle('dark', detectDarkSurface(document.body));
+  }
+
+  function initXQuickCopyFab() {
+    if (!isXSite()) return;
+    updateXQuickCopyFab();
+    if (!xFabCheckTimer) {
+      xFabCheckTimer = setInterval(updateXQuickCopyFab, 1200);
+    }
   }
 
   function formatRateLabel(val) {
@@ -1777,6 +2223,19 @@
       stopReading();
     });
 
+    if (isXSite()) {
+      const copyXBtn = document.createElement('button');
+      copyXBtn.type = 'button';
+      copyXBtn.className = 'icon-btn';
+      copyXBtn.dataset.role = 'copy-x';
+      copyXBtn.title = '快速复制 X 贴文正文';
+      copyXBtn.textContent = '📋';
+      copyXBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        copyXPostBody(null);
+      });
+      rightActions.appendChild(copyXBtn);
+    }
     rightActions.appendChild(rateWrap);
     rightActions.appendChild(engineBtn);
     rightActions.appendChild(spotlightBtn);
@@ -1809,7 +2268,46 @@
       seekToSentence(targetIdx, 0);
     });
 
+    // X 贴文正文读完后的确认继续条
+    const confirmBar = document.createElement('div');
+    confirmBar.className = 'cap-confirm-bar';
+    confirmBar.dataset.role = 'confirm-bar';
+    confirmBar.hidden = true;
+
+    const confirmMsg = document.createElement('span');
+    confirmMsg.className = 'cap-confirm-msg';
+    confirmMsg.textContent = '📌 贴文正文已朗读完毕';
+
+    const confirmActions = document.createElement('div');
+    confirmActions.className = 'cap-confirm-actions';
+
+    const continueBtn = document.createElement('button');
+    continueBtn.type = 'button';
+    continueBtn.className = 'confirm-primary-btn';
+    continueBtn.dataset.role = 'confirm-continue';
+    continueBtn.textContent = '继续朗读下方内容';
+    continueBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      resumeReading();
+    });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'confirm-stop-btn';
+    cancelBtn.dataset.role = 'confirm-stop';
+    cancelBtn.textContent = '停止';
+    cancelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stopReading();
+    });
+
+    confirmActions.appendChild(continueBtn);
+    confirmActions.appendChild(cancelBtn);
+    confirmBar.appendChild(confirmMsg);
+    confirmBar.appendChild(confirmActions);
+
     progressRow.appendChild(track);
+    capsuleEl.appendChild(confirmBar);
     capsuleEl.appendChild(topRow);
     capsuleEl.appendChild(progressRow);
   }
@@ -1821,6 +2319,7 @@
     }
 
     ensureCapsule();
+    removeXQuickCopyFab();
     capsuleEl.classList.toggle('dark', currentDarkMode);
     capsuleEl.classList.toggle('paused', state === 'paused');
 
@@ -1860,8 +2359,14 @@
     if (sentenceLine) {
       sentenceLine.textContent = currentText;
     }
+    const confirmBar = capsuleEl.querySelector('[data-role="confirm-bar"]');
+    if (confirmBar) {
+      confirmBar.hidden = !awaitingContinueConfirm;
+    }
     if (metaLine) {
-      const statusTxt = state === 'paused' ? '已暂停' : '朗读中';
+      const statusTxt = awaitingContinueConfirm
+        ? '正文已读完·等待确认'
+        : (state === 'paused' ? '已暂停' : '朗读中');
       const langTag = sentences[idx] && sentences[idx].lang === 'en' ? 'EN' : '中';
       metaLine.textContent = `${statusTxt} · ${idx + 1}/${total} · 剩 ${remText} · ${langTag}`;
       metaLine.title = '提示：朗读中可按 Alt+单击 或双击网页任意文字位置直接跳转';
@@ -2168,6 +2673,12 @@
 
     const point = getCaretPoint(e.clientX, e.clientY);
     exitPickMode();
+
+    const xPlan = isXSite() ? extractXPostReadingPlan(point) : null;
+    if (xPlan) {
+      startReading(xPlan, { source: 'point', isXPlan: true });
+      return;
+    }
 
     const doc = extractDocFromPoint(point);
     if (doc && doc.text) {
@@ -2860,12 +3371,58 @@
     });
   }
 
+  function pauseAtPostBodyBoundary(nextIndex) {
+    stopFallbackTracker();
+    currentUtterance = null;
+    utteranceTiming = null;
+    if (activeEngineInSentence === 'openai') {
+      safeSendRuntimeMessage({ type: 'BG_OFFSCREEN_STOP' });
+    }
+    try {
+      speechSynthesis.cancel();
+    } catch (_) {}
+
+    state = 'paused';
+    awaitingContinueConfirm = true;
+    pauseAfterIndex = -1; // 仅在正文末尾暂停一次，确认后正常继续读下方内容
+    sentenceIndex = nextIndex;
+    activeSentenceIndex = nextIndex;
+    pausedSpokenOffset = 0;
+    activeSpokenIndex = 0;
+
+    if (sentences[nextIndex]) {
+      updateCursorFromSpokenPos(sentences[nextIndex], 0, 0, {
+        allowAutoScroll: false,
+        forceAutoScroll: false
+      });
+    }
+    if (capsuleCollapsed) {
+      capsuleCollapsed = false;
+      renderCapsuleStructure();
+      applyCapsulePosition();
+    }
+    updateCapsuleView();
+    notifyBackgroundUpdate();
+  }
+
+  function advanceAfterSentence(finishedIndex) {
+    if (
+      pauseAfterIndex >= 0 &&
+      finishedIndex === pauseAfterIndex &&
+      finishedIndex + 1 < sentences.length
+    ) {
+      pauseAtPostBodyBoundary(finishedIndex + 1);
+      return;
+    }
+    speakSentence(finishedIndex + 1, 0);
+  }
+
   function speakSentenceNative(index, spokenOffset = 0) {
     const sentence = sentences[index];
     const baseOffset = Math.max(0, Math.min(Math.max(0, sentence.spokenText.length - 1), spokenOffset));
     const sliceText = sentence.spokenText.slice(baseOffset);
     if (!sliceText.trim()) {
-      speakSentence(index + 1, 0);
+      advanceAfterSentence(index);
       return;
     }
 
@@ -2944,14 +3501,14 @@
     utterance.onend = () => {
       if (state === 'playing' && currentUtterance === utterance) {
         calibrateSpeechSpeed(timing);
-        speakSentence(index + 1, 0);
+        advanceAfterSentence(index);
       }
     };
 
     utterance.onerror = (event) => {
       if (event && (event.error === 'canceled' || event.error === 'interrupted')) return;
       if (state === 'playing' && currentUtterance === utterance) {
-        speakSentence(index + 1, 0);
+        advanceAfterSentence(index);
       }
     };
 
@@ -2976,7 +3533,7 @@
     nativeWatchdogTimer = setTimeout(() => {
       if (state === 'playing' && currentUtterance === utterance) {
         speechSynthesis.cancel();
-        speakSentence(index + 1, 0);
+        advanceAfterSentence(index);
       }
     }, watchdogMs);
   }
@@ -3084,10 +3641,27 @@
       };
     }
 
-    sentences = TextEngine.splitDocIntoSentences(docOrText, {
-      cleanUrls: settings.cleanUrls,
-      cleanCitations: settings.cleanCitations
-    });
+    if (opts.isXPlan && docOrText && docOrText.bodyDoc) {
+      const splitOpts = {
+        cleanUrls: settings.cleanUrls,
+        cleanCitations: settings.cleanCitations
+      };
+      const bodySentences = TextEngine.splitDocIntoSentences(docOrText.bodyDoc, splitOpts);
+      const belowSentences = docOrText.belowDoc && docOrText.belowDoc.text
+        ? TextEngine.splitDocIntoSentences(docOrText.belowDoc, splitOpts)
+        : [];
+      sentences = bodySentences.concat(belowSentences);
+      pauseAfterIndex = docOrText.shouldPauseAfterBody && bodySentences.length > 0 && belowSentences.length > 0
+        ? bodySentences.length - 1
+        : -1;
+    } else {
+      sentences = TextEngine.splitDocIntoSentences(docOrText, {
+        cleanUrls: settings.cleanUrls,
+        cleanCitations: settings.cleanCitations
+      });
+      pauseAfterIndex = -1;
+    }
+    awaitingContinueConfirm = false;
 
     if (sentences.length === 0) {
       showTransientNotice('未检测到可朗读的文字');
@@ -3161,12 +3735,14 @@
 
   async function resumeReading() {
     if (state !== 'paused') return;
+    const wasConfirming = awaitingContinueConfirm;
+    awaitingContinueConfirm = false;
     state = 'playing';
     updateCapsuleView();
     renderReadingOverlay({ smoothCursor: false, allowAutoScroll: false });
     notifyBackgroundUpdate();
 
-    if (activeEngineInSentence === 'openai' && settings.engine === 'openai') {
+    if (!wasConfirming && activeEngineInSentence === 'openai' && settings.engine === 'openai') {
       const res = await safeSendRuntimeMessage({
         type: 'BG_OFFSCREEN_RESUME',
         rate: settings.rate
@@ -3175,8 +3751,8 @@
         speakSentence(sentenceIndex, 0);
       }
     } else {
-      // 从暂停前的精确字符位置无缝续读（同步应用暂停期间修改的新语速/语音）
-      speakSentence(sentenceIndex, pausedSpokenOffset);
+      // 从暂停前的精确字符位置无缝续读（或在正文读完确认后开始朗读下方内容）
+      speakSentence(sentenceIndex, wasConfirming ? 0 : pausedSpokenOffset);
     }
   }
 
@@ -3191,6 +3767,10 @@
   function seekToSentence(index, spokenOffset = 0) {
     if (sentences.length === 0) return;
     const clamped = Math.max(0, Math.min(sentences.length - 1, index));
+    awaitingContinueConfirm = false;
+    if (pauseAfterIndex >= 0 && clamped > pauseAfterIndex) {
+      pauseAfterIndex = -1;
+    }
     if (activeEngineInSentence === 'openai') {
       safeSendRuntimeMessage({ type: 'BG_OFFSCREEN_STOP' });
     }
@@ -3229,6 +3809,8 @@
     activeSentenceIndex = -1;
     activeSpokenIndex = 0;
     pausedSpokenOffset = 0;
+    pauseAfterIndex = -1;
+    awaitingContinueConfirm = false;
     destroyOverlay();
 
     if (!silent) {
@@ -3323,6 +3905,17 @@
 
         case 'READ_PAGE': {
           exitPickMode();
+          const xPlan = isXSite() ? extractXPostReadingPlan(null) : null;
+          if (xPlan) {
+            startReading(xPlan, {
+              source: 'article',
+              isXPlan: true,
+              settings: request.settings,
+              rate: request.rate,
+              voiceName: request.voiceName
+            }).then(ok => sendResponse({ ok }));
+            return true;
+          }
           const articleDoc = extractArticleDoc();
           startReading(articleDoc, {
             source: 'article',
@@ -3330,6 +3923,11 @@
             rate: request.rate,
             voiceName: request.voiceName
           }).then(ok => sendResponse({ ok }));
+          return true;
+        }
+
+        case 'COPY_X_POST': {
+          copyXPostBody(null).then(res => sendResponse(res));
           return true;
         }
 
@@ -3353,6 +3951,17 @@
             }
           }
           if (point) {
+            const xPlan = isXSite() ? extractXPostReadingPlan(point) : null;
+            if (xPlan) {
+              startReading(xPlan, {
+                source: 'point',
+                isXPlan: true,
+                settings: request.settings,
+                rate: request.rate,
+                voiceName: request.voiceName
+              }).then(ok => sendResponse({ ok }));
+              return true;
+            }
             const doc = extractDocFromPoint(point);
             if (doc && doc.text) {
               startReading(doc, {
@@ -3456,7 +4065,7 @@
             request.sessionId === activeSessionId &&
             request.index === sentenceIndex
           ) {
-            speakSentence(sentenceIndex + 1, 0);
+            advanceAfterSentence(sentenceIndex);
           }
           sendResponse({ ok: true });
           break;
@@ -3473,7 +4082,7 @@
               showTransientNotice('AI 音频播放异常，已切换系统语音');
               speakSentenceNative(sentenceIndex, 0);
             } else {
-              speakSentence(sentenceIndex + 1, 0);
+              advanceAfterSentence(sentenceIndex);
             }
           }
           sendResponse({ ok: true });
@@ -3495,9 +4104,14 @@
   }
 
   window.addEventListener('beforeunload', () => {
+    if (xFabCheckTimer) {
+      clearInterval(xFabCheckTimer);
+      xFabCheckTimer = null;
+    }
     exitPickMode();
     hideSelectionBubble();
     dismissResumeToast();
+    removeXQuickCopyFab();
     stopReading(true, false);
   });
 
