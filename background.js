@@ -2,12 +2,20 @@
 
 importScripts('lib/settings.js', 'lib/text-engine.js');
 
-const { STORAGE_KEYS, loadSettings, saveSettings } = self.TTSSettings;
+const {
+  STORAGE_KEYS,
+  CONTENT_SCRIPT_FILES,
+  MICROSOFT_ZH_VOICE_RE,
+  MICROSOFT_EN_VOICE_RE,
+  isOffscreenEngine,
+  loadSettings,
+  saveSettings
+} = self.TTSSettings;
 const TextEngine = self.TTSTextEngine;
 
 const MENU_READ_FROM_CURSOR = 'tts_read_from_cursor';
 
-const CONTENT_FILES_JS = ['lib/settings.js', 'lib/text-engine.js', 'content.js'];
+const CONTENT_FILES_JS = CONTENT_SCRIPT_FILES;
 const CONTENT_FILES_CSS = ['content.css'];
 
 // 当前全局播放会话（单点真相：同一时刻全浏览器只有一个活跃朗读源）
@@ -156,8 +164,8 @@ async function ensureOffscreenDocument() {
   if (!offscreenCreating) {
     offscreenCreating = chrome.offscreen.createDocument({
       url: 'offscreen.html',
-      reasons: ['AUDIO_PLAYBACK', 'DOM_PARSER'],
-      justification: '播放 AI TTS 合成音频及在后台解析稍后收听网页正文'
+      reasons: ['AUDIO_PLAYBACK'],
+      justification: '播放 AI TTS 合成音频'
     }).finally(() => {
       offscreenCreating = null;
     });
@@ -276,6 +284,109 @@ async function synthesizeAiSpeech(text, settings) {
   }
 }
 
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function resolveAzureVoice(lang, settings) {
+  const baseVoice = (settings.azureVoice || 'zh-CN-XiaoxiaoNeural').trim();
+  if (settings.autoDetectLanguage && lang === 'en' && !/^en-/i.test(baseVoice)) {
+    return (settings.azureEnglishVoice || 'en-US-AvaNeural').trim();
+  }
+  return baseVoice;
+}
+
+function resolveVoiceLocale(voiceId) {
+  const m = String(voiceId || '').match(/^([a-z]{2}-[A-Z]{2})-/);
+  return m ? m[1] : 'zh-CN';
+}
+
+function makeAzureCacheKey(text, voice, region) {
+  return ['azure', region || 'eastasia', voice, text].join('||');
+}
+
+async function synthesizeAzureSpeech(text, lang, settings) {
+  const cleanText = (text || '').trim();
+  if (!cleanText) throw new Error('朗读文本为空');
+
+  const apiKey = (settings.azureApiKey || '').trim();
+  if (!apiKey) {
+    throw new Error('请先在弹窗「微软语音」中填写 Azure Speech Key（官方 F0 免费额度 50万字/月）');
+  }
+
+  const region = (settings.azureRegion || 'eastasia').trim().toLowerCase();
+  const voice = resolveAzureVoice(lang, settings);
+  const key = makeAzureCacheKey(cleanText, voice, region);
+
+  if (aiAudioCache.has(key)) {
+    return aiAudioCache.get(key);
+  }
+  if (aiInFlight.has(key)) {
+    return await aiInFlight.get(key);
+  }
+
+  const promise = (async () => {
+    const endpoint = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
+    const locale = resolveVoiceLocale(voice);
+    const ssml = `<speak version='1.0' xml:lang='${locale}'><voice name='${escapeXml(voice)}'>${escapeXml(cleanText)}</voice></speak>`;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+
+    let resp;
+    try {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': apiKey,
+          'Content-Type': 'application/ssml+xml',
+          'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3'
+        },
+        signal: controller.signal,
+        body: ssml
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!resp.ok) {
+      let detail = '';
+      try {
+        detail = (await resp.text()).slice(0, 180);
+      } catch (_) {}
+      throw new Error(`微软语音请求失败 (${resp.status})${detail ? ': ' + detail : ''}`);
+    }
+
+    const buf = await resp.arrayBuffer();
+    if (!buf || buf.byteLength < 64) {
+      throw new Error('微软语音返回了空音频');
+    }
+
+    const dataUrl = `data:audio/mpeg;base64,${arrayBufferToBase64(buf)}`;
+    putAiCache(key, dataUrl);
+    return dataUrl;
+  })();
+
+  aiInFlight.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    aiInFlight.delete(key);
+  }
+}
+
+async function synthesizeCloudSpeech(text, lang, settings) {
+  if (settings && settings.engine === 'azure') {
+    return await synthesizeAzureSpeech(text, lang, settings);
+  }
+  return await synthesizeAiSpeech(text, settings);
+}
+
 function prefetchAiSentences(sentences, startIndex, settings, count = 2) {
   if (!sentences || sentences.length === 0) return;
   for (let offset = 0; offset < count; offset++) {
@@ -283,22 +394,25 @@ function prefetchAiSentences(sentences, startIndex, settings, count = 2) {
     if (idx < 0 || idx >= sentences.length) break;
     const item = sentences[idx];
     const spoken = typeof item === 'string' ? item : (item.spokenText || item.text);
+    const lang = typeof item === 'string' ? 'zh' : (item.lang || 'zh');
     if (!spoken) continue;
-    synthesizeAiSpeech(spoken, settings).catch(() => {});
+    synthesizeCloudSpeech(spoken, lang, settings).catch(() => {});
   }
 }
 
-async function playAiSentence(sessionId, index, spokenText, prefetchList, settings) {
+async function playAiSentence(sessionId, index, spokenText, lang, prefetchList, settings) {
   // 立即并行预加载后续 2 句，消除句间等待
   if (Array.isArray(prefetchList) && prefetchList.length > 0) {
-    for (const nextText of prefetchList) {
-      if (nextText) synthesizeAiSpeech(nextText, settings).catch(() => {});
+    for (const nextItem of prefetchList) {
+      const nextText = typeof nextItem === 'string' ? nextItem : (nextItem && nextItem.spokenText);
+      const nextLang = typeof nextItem === 'string' ? lang : ((nextItem && nextItem.lang) || 'zh');
+      if (nextText) synthesizeCloudSpeech(nextText, nextLang, settings).catch(() => {});
     }
   } else if (activeSession.sessionId === sessionId) {
     prefetchAiSentences(activeSession.sentences, index + 1, settings, 2);
   }
 
-  const dataUrl = await synthesizeAiSpeech(spokenText, settings);
+  const dataUrl = await synthesizeCloudSpeech(spokenText, lang, settings);
   if (activeSession.sessionId !== sessionId || activeSession.state !== 'playing') {
     return { ok: false, stale: true };
   }
@@ -410,7 +524,8 @@ function pickChromeTtsVoice(voices, lang, preferredName, autoDetect) {
     const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
     if (enVoices.length > 0) {
       const enPriority = [
-        v => /enhanced|premium|neural/i.test(v.voiceName || ''),
+        v => /enhanced|premium|neural|natural/i.test(v.voiceName || ''),
+        v => MICROSOFT_EN_VOICE_RE.test(v.voiceName || ''),
         v => /samantha|daniel|alex|siri|google us english/i.test(v.voiceName || ''),
         v => /en-US/i.test(v.lang || '')
       ];
@@ -428,9 +543,10 @@ function pickChromeTtsVoice(voices, lang, preferredName, autoDetect) {
   const zhVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('zh'));
   if (zhVoices.length > 0) {
     const zhPriority = [
-      v => /enhanced|premium|neural/i.test(v.voiceName || ''),
+      v => /enhanced|premium|neural|natural/i.test(v.voiceName || ''),
+      v => MICROSOFT_ZH_VOICE_RE.test(v.voiceName || ''),
       v => /siri/i.test(v.voiceName || ''),
-      v => /tingting|xiaoxiao|yunjian|meijia|sin-ji/i.test(v.voiceName || ''),
+      v => /tingting|meijia|sin-ji/i.test(v.voiceName || ''),
       v => /cn|hans/i.test(v.lang || '')
     ];
     for (const test of zhPriority) {
@@ -552,12 +668,12 @@ async function speakQueueSentence(sessionId, index, charOffset = 0) {
 
   const rec = activeSession.sentences[index];
 
-  if (settings.engine === 'openai') {
+  if (isOffscreenEngine(settings.engine)) {
     try {
-      const playRes = await playAiSentence(sessionId, index, rec.spokenText, null, settings);
+      const playRes = await playAiSentence(sessionId, index, rec.spokenText, rec.lang, null, settings);
       if (playRes && playRes.stale) return;
       if (!playRes || !playRes.ok) {
-        throw new Error((playRes && playRes.error) || 'AI 音频播放失败');
+        throw new Error((playRes && playRes.error) || '云端音频播放失败');
       }
       return;
     } catch (err) {
@@ -691,7 +807,7 @@ async function pauseActiveSession() {
   if (activeSession.mode === 'queue' && activeSession.state === 'playing') {
     clearQueueWatchdog();
     activeSession.state = 'paused';
-    if (activeSession.engine === 'openai') {
+    if (isOffscreenEngine(activeSession.engine)) {
       await sendToOffscreen({ type: 'OFFSCREEN_PAUSE_AUDIO' }).catch(() => {});
     } else {
       chrome.tts.stop();
@@ -710,7 +826,7 @@ async function resumeActiveSession() {
     activeSession.state = 'playing';
     activeSession.rate = settings.rate;
     broadcastSessionUpdate();
-    if (activeSession.engine === 'openai' && settings.engine === 'openai') {
+    if (isOffscreenEngine(activeSession.engine) && activeSession.engine === settings.engine) {
       const res = await sendToOffscreen({ type: 'OFFSCREEN_RESUME_AUDIO', rate: settings.rate }).catch(() => null);
       if (!res || !res.ok) {
         await speakQueueSentence(activeSession.sessionId, activeSession.currentIndex, 0);
@@ -755,7 +871,7 @@ async function applySettingsLive(nextSettings) {
     );
 
     if (activeSession.state === 'playing') {
-      if (!engineChanged && activeSession.engine === 'openai' && rateChanged) {
+      if (!engineChanged && isOffscreenEngine(activeSession.engine) && rateChanged) {
         await sendToOffscreen({ type: 'OFFSCREEN_SET_RATE', rate: nextSettings.rate }).catch(() => {});
       } else if (engineChanged || rateChanged) {
         const resumeOffset = activeSession.engine === 'native' && !engineChanged ? queueNativeOffset : 0;
@@ -763,7 +879,7 @@ async function applySettingsLive(nextSettings) {
       }
     }
     broadcastSessionUpdate();
-  } else if (activeSession.mode === 'tab' && activeSession.engine === 'openai') {
+  } else if (activeSession.mode === 'tab' && isOffscreenEngine(activeSession.engine)) {
     await sendToOffscreen({ type: 'OFFSCREEN_SET_RATE', rate: nextSettings.rate }).catch(() => {});
   }
 }
@@ -822,17 +938,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: true };
       }
 
-      // ---- 来自 Content Script 的 AI 音频播放/暂停/恢复指令 ----
+      // ---- 来自 Content Script 的云端音频播放/暂停/恢复指令 ----
       case 'BG_PLAY_AI_SENTENCE': {
         const settings = await loadSettings();
         const sid = msg.sessionId || activeSession.sessionId;
+        const effectiveSettings = {
+          ...settings,
+          engine: msg.engine || settings.engine,
+          rate: msg.rate || settings.rate
+        };
         try {
           const res = await playAiSentence(
             sid,
             msg.index,
             msg.spokenText,
-            msg.prefetchTexts || [],
-            { ...settings, rate: msg.rate || settings.rate }
+            msg.lang || 'zh',
+            msg.prefetchItems || msg.prefetchTexts || [],
+            effectiveSettings
           );
           return res;
         } catch (err) {
@@ -841,11 +963,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'BG_OFFSCREEN_PAUSE': {
+        const tabId = sender.tab && sender.tab.id ? sender.tab.id : null;
+        if (tabId && activeSession.mode === 'tab' && activeSession.tabId && activeSession.tabId !== tabId) {
+          return { ok: false, stale: true };
+        }
         await sendToOffscreen({ type: 'OFFSCREEN_PAUSE_AUDIO' }).catch(() => {});
         return { ok: true };
       }
 
       case 'BG_OFFSCREEN_RESUME': {
+        const tabId = sender.tab && sender.tab.id ? sender.tab.id : null;
+        if (tabId && activeSession.mode === 'tab' && activeSession.tabId && activeSession.tabId !== tabId) {
+          return { ok: false, stale: true };
+        }
         return await sendToOffscreen({ type: 'OFFSCREEN_RESUME_AUDIO', rate: msg.rate || 1.0 }).catch(err => ({
           ok: false,
           error: err && err.message ? err.message : String(err)
@@ -853,6 +983,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case 'BG_OFFSCREEN_STOP': {
+        const tabId = sender.tab && sender.tab.id ? sender.tab.id : null;
+        if (tabId && activeSession.mode === 'tab' && activeSession.tabId && activeSession.tabId !== tabId) {
+          return { ok: false, stale: true };
+        }
         const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
         if (existing && existing.length > 0) {
           await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_STOP_AUDIO' }).catch(() => {});
@@ -945,7 +1079,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const testSettings = { ...settings, ...(msg.override || {}) };
         const startedAt = Date.now();
         try {
-          const dataUrl = await synthesizeAiSpeech('你好，这是网页朗读助手的 AI 语音连通测试。', testSettings);
+          const sampleText = testSettings.engine === 'azure'
+            ? (/^en-/i.test(testSettings.azureVoice || '')
+              ? 'Hello, this is a Microsoft Neural voice test.'
+              : '你好，这是微软神经网络语音试听测试。')
+            : '你好，这是网页朗读助手的 AI 语音连通测试。';
+          const sampleLang = /^en-/i.test(testSettings.azureVoice || '') ? 'en' : 'zh';
+          const dataUrl = await synthesizeCloudSpeech(sampleText, sampleLang, testSettings);
           const playRes = await sendToOffscreen({
             type: 'OFFSCREEN_PLAY_AUDIO',
             sessionId: -1,

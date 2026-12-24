@@ -53,7 +53,17 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["lib/settings.js", "lib/text-engine.js", "content.js"],
+      "js": [
+        "lib/settings.js",
+        "lib/text-engine.js",
+        "content/dom-utils.js",
+        "content/extractor.js",
+        "adapters/registry.js",
+        "adapters/x.js",
+        "content/overlay.js",
+        "content/ui.js",
+        "content.js"
+      ],
       "css": ["content.css"],
       "run_at": "document_idle"
     }

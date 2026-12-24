@@ -260,7 +260,7 @@
     $('spRateSlider').value = String(rateVal);
 
     const eng = (active && session.engine) || currentSettings.engine || 'native';
-    $('engineBadge').textContent = eng === 'openai' ? 'AI 语音' : '系统语音';
+    $('engineBadge').textContent = Settings && Settings.getEngineLabel ? Settings.getEngineLabel(eng) : (eng === 'openai' ? 'AI 语音' : '系统语音');
 
     if (active) {
       const total = session.sentences.length;
@@ -294,7 +294,7 @@
       await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content.css'] });
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        files: ['lib/settings.js', 'lib/text-engine.js', 'content.js']
+        files: Settings.CONTENT_SCRIPT_FILES
       });
       await chrome.tabs.sendMessage(tab.id, { type: 'READ_PAGE', settings: s });
     }

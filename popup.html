@@ -63,6 +63,7 @@
         <span class="field-label">语音引擎</span>
         <div class="segmented" id="engineSwitch">
           <button type="button" class="seg-btn active" data-engine="native">系统语音</button>
+          <button type="button" class="seg-btn" data-engine="azure">微软语音</button>
           <button type="button" class="seg-btn" data-engine="openai">AI 语音</button>
         </div>
       </div>
@@ -89,12 +90,45 @@
         </label>
       </div>
 
+      <!-- 微软神经网络语音（Azure Speech F0 免费额度 50万字/月） -->
+      <div id="azureVoiceBox" hidden>
+        <div class="field-group">
+          <label class="slider-label" for="azureVoiceSelect">
+            <span>微软音色</span>
+            <span class="mini-hint">官方免费 F0：50万字/月</span>
+          </label>
+          <select id="azureVoiceSelect"></select>
+        </div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="slider-label" for="azureRegionSelect"><span>服务区域</span></label>
+            <select id="azureRegionSelect"></select>
+          </div>
+          <div class="field-group">
+            <label class="slider-label" for="azureApiKeyInput"><span>Speech Key</span></label>
+            <input type="password" id="azureApiKeyInput" class="text-input" placeholder="Azure 免费 F0 Key">
+          </div>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="azureAutoDetectCheck" checked>
+          <span>英文句自动切微软英语语音 (Ava)</span>
+        </label>
+        <div class="ai-test-row">
+          <label class="check-row compact">
+            <input type="checkbox" id="azureFallbackCheck" checked>
+            <span>失败自动降级系统语音</span>
+          </label>
+          <button type="button" class="btn btn-mini" id="testAzureBtn">🔊 测试试听</button>
+        </div>
+        <div class="test-result" id="azureTestResult" hidden></div>
+      </div>
+
       <!-- OpenAI 兼容 AI TTS 配置 -->
       <div id="aiVoiceBox" hidden>
         <div class="field-group">
           <label class="slider-label" for="aiBaseUrlInput">
             <span>API Base URL</span>
-            <span class="mini-hint">支持 OpenAI / 本地 Kokoro 网关</span>
+            <span class="mini-hint">支持 OpenAI / 本地 Edge-TTS 网关</span>
           </label>
           <input type="url" id="aiBaseUrlInput" class="text-input" placeholder="https://api.openai.com/v1">
         </div>
@@ -110,8 +144,9 @@
             <input type="text" id="aiModelInput" class="text-input" placeholder="tts-1">
           </div>
           <div class="field-group">
-            <label class="slider-label" for="aiVoiceInput"><span>Voice</span></label>
-            <input type="text" id="aiVoiceInput" class="text-input" placeholder="alloy">
+            <label class="slider-label" for="aiVoiceInput"><span>Voice（含微软预设）</span></label>
+            <input type="text" id="aiVoiceInput" class="text-input" list="aiVoicePresets" placeholder="alloy 或 zh-CN-XiaoxiaoNeural">
+            <datalist id="aiVoicePresets"></datalist>
           </div>
         </div>
         <div class="ai-test-row">

@@ -37,15 +37,26 @@
 
 ```text
 网页朗读助手/
-├── manifest.json       # MV3 V2.0 配置（sidePanel / offscreen / tts / commands）
-├── background.js       # 全局播控协调、多标签互斥、AI TTS 预加载缓存与后台队列播放
-├── offscreen.html/js   # 离屏音频播放引擎与后台链接正文解析
+├── manifest.json             # MV3 V2.0 配置（sidePanel / offscreen / tts / commands）
+├── background.js             # 全局播控协调、多标签互斥、AI TTS 预加载缓存与后台队列播放
+├── offscreen.html/js         # 离屏音频播放引擎
 ├── lib/
-│   ├── settings.js     # 统一设置 Schema 与持久化工具
-│   └── text-engine.js  # 中英语言检测、听觉清洗偏移映射、长句切分与时长估算
-├── content.js          # 正文提取、Shadow DOM 灵动岛、同步光标、划词气泡、断点续听
-├── content.css         # 宿主只读高亮、光标、聚光灯与深色模式适配样式
-├── sidepanel.html/css/js # Side Panel 实时同步文稿与稍后收听跨页播客队列
-├── popup.html/css/js   # 快捷弹窗与引擎/清洗偏好配置
-└── icons/              # 扩展图标
+│   ├── settings.js           # 统一设置 Schema、CONTENT_SCRIPT_FILES 与持久化工具
+│   └── text-engine.js        # 中英语言检测、听觉清洗偏移映射、长句切分与时长估算
+├── content/
+│   ├── dom-utils.js          # DOM 可见性/噪声判定、深色背景检测、光标定位与剪贴板工具
+│   ├── extractor.js          # 正文评分、DOM 偏移映射提取、点选/选区与代码块处理
+│   ├── overlay.js            # 只读高亮层、聚光灯遮罩与平滑自动滚动
+│   └── ui.js                 # Shadow DOM 灵动岛、双向倍速细滑块、确认条与悬浮气泡
+├── adapters/
+│   ├── registry.js           # 可插拔站点适配器注册总线
+│   └── x.js                  # X (Twitter) 贴文/长文章适配器（正文结束暂停与一键复制）
+├── content.js                # 页面朗读薄编排器与消息路由
+├── content.css               # 宿主只读高亮、聚光灯与深色模式适配样式
+├── sidepanel.html/css/js     # Side Panel 实时同步文稿与稍后收听跨页播客队列
+├── popup.html/css/js         # 快捷弹窗与引擎/清洗偏好配置
+├── tests/
+│   ├── run-unit-tests.js     # 零依赖 Node 语法、契约与核心单测门禁
+│   └── run-e2e-tests.py      # Playwright 真实 Chrome 端到端回归测试
+└── .github/workflows/ci.yml  # GitHub Actions 自动回归门禁
 ```

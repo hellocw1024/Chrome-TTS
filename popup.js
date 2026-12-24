@@ -13,12 +13,65 @@
 
   document.addEventListener('DOMContentLoaded', async () => {
     currentSettings = await Settings.loadSettings();
+    populateMicrosoftCatalogs();
     renderSettingsToForm(currentSettings);
     loadVoices();
     bindEvents();
     await loadSelectedText();
     await syncSessionState();
   });
+
+  function populateMicrosoftCatalogs() {
+    const azureVoiceSelect = $('azureVoiceSelect');
+    if (azureVoiceSelect && Array.isArray(Settings.MICROSOFT_VOICES)) {
+      azureVoiceSelect.innerHTML = '';
+      const groups = new Map();
+      Settings.MICROSOFT_VOICES.forEach(v => {
+        if (!groups.has(v.group)) groups.set(v.group, []);
+        groups.get(v.group).push(v);
+      });
+      groups.forEach((list, groupName) => {
+        const og = document.createElement('optgroup');
+        og.label = groupName;
+        list.forEach(v => {
+          const opt = document.createElement('option');
+          opt.value = v.id;
+          opt.textContent = v.label;
+          og.appendChild(opt);
+        });
+        azureVoiceSelect.appendChild(og);
+      });
+    }
+
+    const regionSelect = $('azureRegionSelect');
+    if (regionSelect && Array.isArray(Settings.AZURE_REGIONS)) {
+      regionSelect.innerHTML = '';
+      Settings.AZURE_REGIONS.forEach(r => {
+        const opt = document.createElement('option');
+        opt.value = r.id;
+        opt.textContent = r.label;
+        regionSelect.appendChild(opt);
+      });
+    }
+
+    const datalist = $('aiVoicePresets');
+    if (datalist) {
+      datalist.innerHTML = '';
+      const baseVoices = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
+      baseVoices.forEach(id => {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.label = `OpenAI · ${id}`;
+        datalist.appendChild(opt);
+      });
+      (Settings.MICROSOFT_VOICES || []).forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.label = `微软 · ${v.label}`;
+        datalist.appendChild(opt);
+      });
+    }
+  }
 
   async function getActiveTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -47,7 +100,7 @@
       });
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['lib/settings.js', 'lib/text-engine.js', 'content.js']
+        files: Settings.CONTENT_SCRIPT_FILES
       });
       return await chrome.tabs.sendMessage(tabId, message);
     }
@@ -71,9 +124,16 @@
       btn.classList.toggle('active', btn.dataset.engine === s.engine);
     });
     $('nativeVoiceBox').hidden = s.engine !== 'native';
+    $('azureVoiceBox').hidden = s.engine !== 'azure';
     $('aiVoiceBox').hidden = s.engine !== 'openai';
 
     $('autoDetectLangCheck').checked = Boolean(s.autoDetectLanguage);
+    if ($('azureAutoDetectCheck')) $('azureAutoDetectCheck').checked = Boolean(s.autoDetectLanguage);
+    if ($('azureVoiceSelect')) $('azureVoiceSelect').value = s.azureVoice || 'zh-CN-XiaoxiaoNeural';
+    if ($('azureRegionSelect')) $('azureRegionSelect').value = s.azureRegion || 'eastasia';
+    if ($('azureApiKeyInput')) $('azureApiKeyInput').value = s.azureApiKey || '';
+    if ($('azureFallbackCheck')) $('azureFallbackCheck').checked = Boolean(s.aiFallbackToNative);
+
     $('aiBaseUrlInput').value = s.aiBaseUrl || '';
     $('aiApiKeyInput').value = s.aiApiKey || '';
     $('aiModelInput').value = s.aiModel || 'tts-1';
@@ -106,9 +166,14 @@
     const select = $('voiceSelect');
     select.innerHTML = '<option value="auto">自动选择最佳中文语音</option>';
 
-    const zhVoices = voiceList.filter(v => (v.lang || '').toLowerCase().startsWith('zh'));
-    const enVoices = voiceList.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
+    const isMsVoice = (v) => /microsoft/i.test(v.name || '') ||
+      (Settings.MICROSOFT_ZH_VOICE_RE && Settings.MICROSOFT_ZH_VOICE_RE.test(v.name || ''));
+    const msVoices = voiceList.filter(v => isMsVoice(v));
+    const msSet = new Set(msVoices);
+    const zhVoices = voiceList.filter(v => !msSet.has(v) && (v.lang || '').toLowerCase().startsWith('zh'));
+    const enVoices = voiceList.filter(v => !msSet.has(v) && (v.lang || '').toLowerCase().startsWith('en'));
     const otherVoices = voiceList.filter(v => {
+      if (msSet.has(v)) return false;
       const l = (v.lang || '').toLowerCase();
       return !l.startsWith('zh') && !l.startsWith('en');
     });
@@ -126,6 +191,7 @@
       select.appendChild(group);
     };
 
+    appendGroup('微软免费语音（系统内置）', msVoices);
     zhVoices.forEach(v => {
       const opt = document.createElement('option');
       opt.value = v.name;
@@ -195,14 +261,14 @@
 
     if (!active) {
       text.textContent = '就绪';
-      meta.textContent = currentSettings.engine === 'openai' ? 'AI 语音' : '系统语音';
+      meta.textContent = Settings.getEngineLabel(currentSettings.engine);
       return;
     }
 
     const total = session.sentences ? session.sentences.length : 0;
     const idx = Math.min(total, (session.currentIndex || 0) + 1);
     const rem = TextEngine ? TextEngine.formatDuration(session.remainingSeconds || 0) : '';
-    const engLabel = session.engine === 'openai' ? 'AI' : '系统';
+    const engLabel = Settings.getEngineShortLabel(session.engine);
 
     if (session.state === 'playing') {
       dot.classList.add('playing');
@@ -328,14 +394,75 @@
       updateSettingsLive({ selectedVoice: e.target.value });
     });
     $('autoDetectLangCheck').addEventListener('change', (e) => {
+      if ($('azureAutoDetectCheck')) $('azureAutoDetectCheck').checked = e.target.checked;
       updateSettingsLive({ autoDetectLanguage: e.target.checked });
     });
+
+    // 微软语音（Azure Speech F0）配置与实时热更新
+    if ($('azureVoiceSelect')) {
+      $('azureVoiceSelect').addEventListener('change', (e) => {
+        updateSettingsLive({ azureVoice: e.target.value });
+      });
+    }
+    if ($('azureRegionSelect')) {
+      $('azureRegionSelect').addEventListener('change', (e) => {
+        updateSettingsLive({ azureRegion: e.target.value });
+      });
+    }
+    if ($('azureApiKeyInput')) {
+      $('azureApiKeyInput').addEventListener('input', () => {
+        if (aiInputDebounce) clearTimeout(aiInputDebounce);
+        aiInputDebounce = setTimeout(() => {
+          updateSettingsLive({ azureApiKey: $('azureApiKeyInput').value });
+        }, 300);
+      });
+    }
+    if ($('azureAutoDetectCheck')) {
+      $('azureAutoDetectCheck').addEventListener('change', (e) => {
+        $('autoDetectLangCheck').checked = e.target.checked;
+        updateSettingsLive({ autoDetectLanguage: e.target.checked });
+      });
+    }
+    if ($('azureFallbackCheck')) {
+      $('azureFallbackCheck').addEventListener('change', (e) => {
+        $('aiFallbackCheck').checked = e.target.checked;
+        updateSettingsLive({ aiFallbackToNative: e.target.checked });
+      });
+    }
+    if ($('testAzureBtn')) {
+      $('testAzureBtn').addEventListener('click', async () => {
+        const resultEl = $('azureTestResult');
+        resultEl.hidden = false;
+        resultEl.classList.remove('error');
+        resultEl.textContent = '正在请求微软神经网络语音试听...';
+        $('testAzureBtn').disabled = true;
+
+        const override = {
+          engine: 'azure',
+          azureRegion: $('azureRegionSelect').value,
+          azureApiKey: $('azureApiKeyInput').value.trim(),
+          azureVoice: $('azureVoiceSelect').value,
+          rate: parseFloat($('rateSlider').value) || 1.0
+        };
+        await updateSettingsLive(override);
+        const res = await sendBg({ type: 'BG_TEST_AI_TTS', override });
+        $('testAzureBtn').disabled = false;
+
+        if (res && res.ok) {
+          resultEl.textContent = `✅ 连接成功并开始试听（耗时 ${res.latencyMs}ms）`;
+        } else {
+          resultEl.classList.add('error');
+          resultEl.textContent = `❌ ${(res && res.error) || '连接失败，请检查 Region 与 Speech Key'}`;
+        }
+      });
+    }
 
     // AI TTS 配置输入
     ['aiBaseUrlInput', 'aiApiKeyInput', 'aiModelInput', 'aiVoiceInput'].forEach(id => {
       $(id).addEventListener('input', scheduleAiFieldSave);
     });
     $('aiFallbackCheck').addEventListener('change', (e) => {
+      if ($('azureFallbackCheck')) $('azureFallbackCheck').checked = e.target.checked;
       updateSettingsLive({ aiFallbackToNative: e.target.checked });
     });
 
@@ -348,6 +475,7 @@
       $('testAiBtn').disabled = true;
 
       const override = {
+        engine: 'openai',
         aiBaseUrl: $('aiBaseUrlInput').value.trim(),
         aiApiKey: $('aiApiKeyInput').value.trim(),
         aiModel: $('aiModelInput').value.trim() || 'tts-1',
