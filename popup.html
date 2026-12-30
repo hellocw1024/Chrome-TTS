@@ -123,29 +123,34 @@
         <div class="test-result" id="azureTestResult" hidden></div>
       </div>
 
-      <!-- OpenAI 兼容 AI TTS 配置 -->
+      <!-- 本地 NeuTTS / OpenAI 兼容 AI TTS 配置 -->
       <div id="aiVoiceBox" hidden>
+        <div class="preset-row" id="aiPresetRow">
+          <button type="button" class="preset-pill" data-preset="neutts">本地 NeuTTS Mini 1</button>
+          <button type="button" class="preset-pill" data-preset="openai">OpenAI TTS</button>
+        </div>
         <div class="field-group">
           <label class="slider-label" for="aiBaseUrlInput">
-            <span>API Base URL</span>
-            <span class="mini-hint">支持 OpenAI / 本地 Edge-TTS 网关</span>
+            <span>TTS 接口地址</span>
+            <span class="mini-hint">OpenAI /v1/audio/speech 兼容</span>
           </label>
-          <input type="url" id="aiBaseUrlInput" class="text-input" placeholder="https://api.openai.com/v1">
+          <input type="url" id="aiBaseUrlInput" class="text-input" placeholder="http://127.0.0.1:8766/v1/audio/speech">
         </div>
         <div class="field-group">
           <label class="slider-label" for="aiApiKeyInput">
-            <span>API Key（本地网关可留空）</span>
+            <span>API Key（本地 NeuTTS 留空即可）</span>
           </label>
-          <input type="password" id="aiApiKeyInput" class="text-input" placeholder="sk-... 或留空">
+          <input type="password" id="aiApiKeyInput" class="text-input" placeholder="本地服务留空，OpenAI 填 sk-...">
         </div>
         <div class="two-col">
           <div class="field-group">
-            <label class="slider-label" for="aiModelInput"><span>Model</span></label>
-            <input type="text" id="aiModelInput" class="text-input" placeholder="tts-1">
+            <label class="slider-label" for="aiModelInput"><span>TTS 模型</span></label>
+            <input type="text" id="aiModelInput" class="text-input" placeholder="neutts-mini-1">
           </div>
           <div class="field-group">
-            <label class="slider-label" for="aiVoiceInput"><span>Voice（含微软预设）</span></label>
-            <input type="text" id="aiVoiceInput" class="text-input" list="aiVoicePresets" placeholder="alloy 或 zh-CN-XiaoxiaoNeural">
+            <label class="slider-label" for="aiVoiceInput"><span>音色名称</span></label>
+            <select id="neuTtsVoiceSelect" hidden></select>
+            <input type="text" id="aiVoiceInput" class="text-input" list="aiVoicePresets" placeholder="mei">
             <datalist id="aiVoicePresets"></datalist>
           </div>
         </div>

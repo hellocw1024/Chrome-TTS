@@ -78,6 +78,15 @@ function testSettings() {
   assert.strictEqual(S.isOffscreenEngine('native'), false);
   assert.strictEqual(S.getEngineLabel('azure'), '微软语音');
   assert.strictEqual(S.getEngineShortLabel('azure'), '微软');
+
+  // 本地 NeuTTS 预设与识别校验
+  assert.strictEqual(S.AI_TTS_PRESETS.neutts.aiBaseUrl, 'http://127.0.0.1:8766/v1/audio/speech');
+  assert.strictEqual(S.AI_TTS_PRESETS.neutts.aiModel, 'neutts-mini-1');
+  assert.strictEqual(S.AI_TTS_PRESETS.neutts.aiVoice, 'mei');
+  assert.deepStrictEqual(S.NEUTTS_VOICES.map(v => v.id), ['mei', 'wei', 'hao']);
+  assert.strictEqual(S.isNeuTtsSettings(S.DEFAULT_SETTINGS), true);
+  assert.strictEqual(S.detectAiPreset(S.DEFAULT_SETTINGS), 'neutts');
+  assert.strictEqual(S.detectAiPreset(S.AI_TTS_PRESETS.openai), 'openai');
   console.log('  [PASS] lib/settings.js unit tests');
 }
 

@@ -29,7 +29,7 @@
   let currentReadingSource = 'article';
   let readingStartUrl = '';
 
-  let pauseAfterIndex = -1;
+  let pauseAfterIndices = new Set();
   let pauseBannerMessage = '📌 贴文正文已朗读完毕';
   let awaitingContinueConfirm = false;
 
@@ -519,6 +519,13 @@
       }
       seekToSentence(hit.sentenceIndex, hit.spokenOffset);
     } else if (isAltClick) {
+      const plan = Adapters && Adapters.getReadingPlan(point, { codeBlockMode: settings.codeBlockMode });
+      if (plan) {
+        e.preventDefault();
+        e.stopPropagation();
+        startReading(plan, { source: 'point', isAdapterPlan: true });
+        return;
+      }
       const doc = Extractor.extractDocFromPoint(point, { codeBlockMode: settings.codeBlockMode });
       if (doc && doc.text) {
         e.preventDefault();
@@ -695,7 +702,6 @@
 
     state = 'paused';
     awaitingContinueConfirm = true;
-    pauseAfterIndex = -1;
     sentenceIndex = nextIndex;
     activeSentenceIndex = nextIndex;
     pausedSpokenOffset = 0;
@@ -710,7 +716,8 @@
   }
 
   function advanceAfterSentence(finishedIndex) {
-    if (pauseAfterIndex >= 0 && finishedIndex === pauseAfterIndex && finishedIndex + 1 < sentences.length) {
+    if (pauseAfterIndices.has(finishedIndex) && finishedIndex + 1 < sentences.length) {
+      pauseAfterIndices.delete(finishedIndex);
       pauseAtPostBodyBoundary(finishedIndex + 1);
       return;
     }
@@ -931,19 +938,35 @@
     }
 
     const splitOpts = { cleanUrls: settings.cleanUrls, cleanCitations: settings.cleanCitations };
+    pauseAfterIndices = new Set();
     if (opts.isAdapterPlan && docOrPlan && docOrPlan.bodyDoc) {
       const bodySentences = TextEngine.splitDocIntoSentences(docOrPlan.bodyDoc, splitOpts);
-      const belowSentences = docOrPlan.belowDoc && docOrPlan.belowDoc.text
-        ? TextEngine.splitDocIntoSentences(docOrPlan.belowDoc, splitOpts)
-        : [];
-      sentences = bodySentences.concat(belowSentences);
-      pauseAfterIndex = docOrPlan.shouldPauseAfterBody && bodySentences.length > 0 && belowSentences.length > 0
-        ? bodySentences.length - 1
-        : -1;
+      const belowDocs = Array.isArray(docOrPlan.belowDocs) && docOrPlan.belowDocs.length > 0
+        ? docOrPlan.belowDocs
+        : (docOrPlan.belowDoc && docOrPlan.belowDoc.text ? [docOrPlan.belowDoc] : []);
+
+      let combined = bodySentences.slice();
+      const belowGroups = [];
+      for (const bDoc of belowDocs) {
+        const group = TextEngine.splitDocIntoSentences(bDoc, splitOpts);
+        if (group.length > 0) belowGroups.push(group);
+      }
+
+      if (docOrPlan.shouldPauseAfterBody && bodySentences.length > 0 && belowGroups.length > 0) {
+        pauseAfterIndices.add(bodySentences.length - 1);
+      }
+
+      for (let g = 0; g < belowGroups.length; g++) {
+        combined = combined.concat(belowGroups[g]);
+        if (docOrPlan.pauseAfterEachBelow && g < belowGroups.length - 1) {
+          pauseAfterIndices.add(combined.length - 1);
+        }
+      }
+
+      sentences = combined;
       pauseBannerMessage = docOrPlan.pauseBannerMessage || '📌 贴文正文已朗读完毕';
     } else {
       sentences = TextEngine.splitDocIntoSentences(docOrPlan, splitOpts);
-      pauseAfterIndex = -1;
     }
     awaitingContinueConfirm = false;
 
@@ -1028,7 +1051,9 @@
     if (sentences.length === 0) return;
     const clamped = Math.max(0, Math.min(sentences.length - 1, index));
     awaitingContinueConfirm = false;
-    if (pauseAfterIndex >= 0 && clamped > pauseAfterIndex) pauseAfterIndex = -1;
+    for (const pIdx of Array.from(pauseAfterIndices)) {
+      if (clamped > pIdx) pauseAfterIndices.delete(pIdx);
+    }
     if (Settings.isOffscreenEngine(activeEngineInSentence)) safeSendRuntimeMessage({ type: 'BG_OFFSCREEN_STOP' });
     state = 'playing';
     Overlay.resetScrollCooldown();
@@ -1058,7 +1083,7 @@
     activeSentenceIndex = -1;
     activeSpokenIndex = 0;
     pausedSpokenOffset = 0;
-    pauseAfterIndex = -1;
+    pauseAfterIndices = new Set();
     awaitingContinueConfirm = false;
     Overlay.destroy();
     detachTrackerListeners();
@@ -1135,8 +1160,19 @@
     onRequestRefresh: refreshCapsule
   });
 
+  document.addEventListener('mousedown', (e) => {
+    if (e.button === 2 && !(e.target && Dom.isOwnUiElement(e.target))) {
+      const pt = Dom.getCaretPoint(e.clientX, e.clientY);
+      if (pt) lastContextPoint = pt;
+    }
+    UI.handleDocumentMouseDown(e);
+  }, true);
+
   document.addEventListener('contextmenu', (e) => {
-    lastContextPoint = Dom.getCaretPoint(e.clientX, e.clientY);
+    if (!(e.target && Dom.isOwnUiElement(e.target))) {
+      const pt = Dom.getCaretPoint(e.clientX, e.clientY);
+      if (pt) lastContextPoint = pt;
+    }
   }, true);
 
   document.addEventListener('mouseup', (e) => {
@@ -1166,10 +1202,6 @@
       });
     }, 50);
   });
-
-  document.addEventListener('mousedown', (e) => {
-    UI.handleDocumentMouseDown(e);
-  }, true);
 
   // ========== Chrome 消息路由 ==========
 
@@ -1234,7 +1266,10 @@
         case 'READ_FROM_LAST_CONTEXT': {
           exitPickMode();
           let point = lastContextPoint;
-          if (!point) {
+          if (point && point.node && !point.node.isConnected && Number.isFinite(point.clientX)) {
+            point = Dom.getCaretPoint(point.clientX, point.clientY);
+          }
+          if (!point || !point.node || !point.node.isConnected) {
             const sel = window.getSelection();
             if (sel && sel.anchorNode) point = { node: sel.anchorNode, offset: sel.anchorOffset || 0 };
           }

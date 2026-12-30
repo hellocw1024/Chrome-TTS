@@ -8,6 +8,7 @@ const {
   MICROSOFT_ZH_VOICE_RE,
   MICROSOFT_EN_VOICE_RE,
   isOffscreenEngine,
+  isNeuTtsSettings,
   loadSettings,
   saveSettings
 } = self.TTSSettings;
@@ -197,11 +198,12 @@ function resolveSpeechEndpoint(baseUrl) {
   return `${clean}/audio/speech`;
 }
 
-function makeAiCacheKey(text, settings) {
+function makeAiCacheKey(text, settings, lang = 'zh') {
   return [
     resolveSpeechEndpoint(settings.aiBaseUrl),
     settings.aiModel || 'tts-1',
     settings.aiVoice || 'alloy',
+    isNeuTtsSettings(settings) ? (lang || 'zh') : '',
     text
   ].join('||');
 }
@@ -217,11 +219,11 @@ function putAiCache(key, dataUrl) {
   }
 }
 
-async function synthesizeAiSpeech(text, settings) {
+async function synthesizeAiSpeech(text, settings, lang = 'zh') {
   const cleanText = (text || '').trim();
   if (!cleanText) throw new Error('朗读文本为空');
 
-  const key = makeAiCacheKey(cleanText, settings);
+  const key = makeAiCacheKey(cleanText, settings, lang);
   if (aiAudioCache.has(key)) {
     return aiAudioCache.get(key);
   }
@@ -236,6 +238,23 @@ async function synthesizeAiSpeech(text, settings) {
       headers['Authorization'] = `Bearer ${settings.aiApiKey}`;
     }
 
+    const useNeuTts = isNeuTtsSettings(settings);
+    const payload = useNeuTts
+      ? {
+          model: settings.aiModel || 'neutts-mini-1',
+          input: cleanText,
+          voice: settings.aiVoice || 'mei',
+          language: lang === 'en' ? 'en' : 'zh',
+          speed: 1.0,
+          response_format: 'wav'
+        }
+      : {
+          model: settings.aiModel || 'tts-1',
+          input: cleanText,
+          voice: settings.aiVoice || 'alloy',
+          response_format: 'mp3'
+        };
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000);
 
@@ -245,12 +264,7 @@ async function synthesizeAiSpeech(text, settings) {
         method: 'POST',
         headers,
         signal: controller.signal,
-        body: JSON.stringify({
-          model: settings.aiModel || 'tts-1',
-          input: cleanText,
-          voice: settings.aiVoice || 'alloy',
-          response_format: 'mp3'
-        })
+        body: JSON.stringify(payload)
       });
     } finally {
       clearTimeout(timeoutId);
@@ -264,8 +278,8 @@ async function synthesizeAiSpeech(text, settings) {
       throw new Error(`AI 语音请求失败 (${resp.status})${detail ? ': ' + detail : ''}`);
     }
 
-    const contentType = resp.headers.get('content-type') || 'audio/mpeg';
-    const mime = contentType.split(';')[0].trim() || 'audio/mpeg';
+    const contentType = resp.headers.get('content-type') || (useNeuTts ? 'audio/wav' : 'audio/mpeg');
+    const mime = contentType.split(';')[0].trim() || (useNeuTts ? 'audio/wav' : 'audio/mpeg');
     const buf = await resp.arrayBuffer();
     if (!buf || buf.byteLength < 64) {
       throw new Error('AI 语音返回了空音频');
@@ -384,7 +398,7 @@ async function synthesizeCloudSpeech(text, lang, settings) {
   if (settings && settings.engine === 'azure') {
     return await synthesizeAzureSpeech(text, lang, settings);
   }
-  return await synthesizeAiSpeech(text, settings);
+  return await synthesizeAiSpeech(text, settings, lang);
 }
 
 function prefetchAiSentences(sentences, startIndex, settings, count = 2) {

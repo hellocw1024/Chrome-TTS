@@ -206,6 +206,151 @@ def main():
         assert "第一条评论" in xpage.evaluate("() => window.__lastUtterance.text")
         print("  [PASS] X adapter auto-pause & quick-copy modular E2E")
 
+        # 2b. X right-click WITHOUT selection in middle of post + thread auto-pause
+        xpage2 = context.new_page()
+        xpage2.on("pageerror", lambda e: errors.append(str(e)))
+        x_thread_html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>X Thread Right-Click Test</title></head>
+<body style="font-size:18px;line-height:2.0;padding:24px;max-width:680px;background:#fff;color:#111;">
+  <div data-testid="primaryColumn">
+    <article data-testid="tweet" id="parent_post">
+      <div data-testid="tweetText"><span>前置父贴文内容。</span></div>
+      <a href="/other/status/111"><time>9:00 AM</time></a>
+    </article>
+    <article data-testid="tweet" id="target_post">
+      <div data-testid="tweetText">
+        <div id="line1">第一段开头内容，右键第二段时不应该从这里开始读。</div>
+        <div id="line2">第二段目标内容，右键点击这里必须直接从此处开读。</div>
+        <div id="line3">第三段结尾内容，读完本段后必须自动暂停。</div>
+      </div>
+      <a href="/author/status/222"><time>10:00 AM</time></a>
+    </article>
+    <article data-testid="tweet" id="reply_post">
+      <div data-testid="tweetText"><span>下方评论区：未确认前绝不能自动朗读。</span></div>
+    </article>
+  </div>
+</body>
+</html>"""
+        xpage2.route("https://x.com/author/status/222", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8", body=x_thread_html))
+        xpage2.goto("https://x.com/author/status/222")
+        inject_modular_content(xpage2, force_x=True)
+        xpage2.wait_for_timeout(80)
+
+        # Simulate right-click on the blank margin of line2 (WITHOUT selecting any text!)
+        line2_box = xpage2.locator("#line2").bounding_box()
+        xpage2.mouse.click(line2_box["x"] + line2_box["width"] - 2, line2_box["y"] + line2_box["height"] / 2, button="right")
+        xpage2.wait_for_timeout(40)
+        assert xpage2.evaluate("() => window.getSelection().toString()") == ""
+        assert xpage2.evaluate("() => window.__sendToContent({ type: 'READ_FROM_LAST_CONTEXT' })")["ok"]
+        first_spoken = xpage2.evaluate("() => window.__lastUtterance.text")
+        assert "第一段开头内容" not in first_spoken, f"Started from beginning instead of right-clicked line2: {first_spoken}"
+        assert "第二段目标内容" in first_spoken, f"Did not start from right-clicked line2: {first_spoken}"
+
+        # Finish line2 and line3 -> MUST auto-pause before reply_post!
+        xpage2.evaluate("() => window.__lastUtterance.onend()")
+        xpage2.wait_for_timeout(30)
+        assert "第三段结尾内容" in xpage2.evaluate("() => window.__lastUtterance.text")
+        xpage2.evaluate("() => window.__lastUtterance.onend()")
+        xpage2.wait_for_timeout(50)
+        assert xpage2.evaluate("() => window.__lastUtterance === null"), "Did not auto-pause after finishing X post!"
+        assert xpage2.evaluate("() => !document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-bar\"]').hidden")
+        xpage2.evaluate("() => document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-continue\"]').click()")
+        xpage2.wait_for_timeout(50)
+        assert "下方评论区" in xpage2.evaluate("() => window.__lastUtterance.text")
+        xpage2.evaluate("() => window.__sendToContent({ type: 'STOP' })")
+        print("  [PASS] X right-click without selection & post-end auto-pause E2E")
+
+        # 2c. X home feed (x.com/home): pauses after EVERY post (Post 1 -> pause -> Post 2 -> pause -> Post 3)
+        xhome = context.new_page()
+        xhome.on("pageerror", lambda e: errors.append(str(e)))
+        x_home_html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>主页 / X</title></head>
+<body style="font-size:18px;line-height:1.9;padding:24px;max-width:680px;background:#fff;color:#111;">
+  <div data-testid="primaryColumn">
+    <div data-testid="cellInnerDiv" style="padding:12px;">
+      <article data-testid="tweet"><div data-testid="tweetText"><span>第一篇主页贴文。</span></div></article>
+    </div>
+    <div data-testid="cellInnerDiv" style="padding:12px;">
+      <article data-testid="tweet"><div data-testid="tweetText"><span>第二篇主页贴文。</span></div></article>
+    </div>
+    <div data-testid="cellInnerDiv" style="padding:12px;">
+      <article data-testid="tweet"><div data-testid="tweetText"><span>第三篇主页贴文。</span></div></article>
+    </div>
+  </div>
+</body>
+</html>"""
+        xhome.route("https://x.com/home", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8", body=x_home_html))
+        xhome.goto("https://x.com/home")
+        inject_modular_content(xhome, force_x=True)
+        xhome.wait_for_timeout(60)
+
+        assert xhome.evaluate("() => window.__sendToContent({ type: 'READ_PAGE' })")["ok"]
+        assert "第一篇主页贴文" in xhome.evaluate("() => window.__lastUtterance.text")
+        xhome.evaluate("() => window.__lastUtterance.onend()")
+        xhome.wait_for_timeout(40)
+        assert xhome.evaluate("() => window.__lastUtterance === null"), "Must auto-pause after Home Post 1!"
+        xhome.evaluate("() => document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-continue\"]').click()")
+        xhome.wait_for_timeout(40)
+        assert "第二篇主页贴文" in xhome.evaluate("() => window.__lastUtterance.text")
+        xhome.evaluate("() => window.__lastUtterance.onend()")
+        xhome.wait_for_timeout(40)
+        assert xhome.evaluate("() => window.__lastUtterance === null"), "Must auto-pause after Home Post 2 too!"
+        xhome.evaluate("() => document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-continue\"]').click()")
+        xhome.wait_for_timeout(40)
+        assert "第三篇主页贴文" in xhome.evaluate("() => window.__lastUtterance.text")
+        xhome.evaluate("() => window.__sendToContent({ type: 'STOP' })")
+        print("  [PASS] X home feed per-post auto-pause E2E")
+
+        # 2d. 2026 X production DOM (ZERO data-testid attributes: <main> + <article> + <div lang="zh" dir="auto">)
+        x2026 = context.new_page()
+        x2026.on("pageerror", lambda e: errors.append(str(e)))
+        x_2026_html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>主页 / X</title></head>
+<body style="font-size:18px;line-height:1.9;padding:24px;max-width:680px;background:#fff;color:#111;">
+  <main>
+    <div>有什么新鲜事？</div>
+    <div role="article">
+      <article role="none">
+        <div>作者A @authorA</div>
+        <div lang="zh" dir="auto"><span>2026新版X第一篇正文。</span><span>读完这句必须暂停。</span></div>
+        <a href="/authorA/status/2138080459892424744">1小时</a>
+      </article>
+    </div>
+    <div role="article">
+      <article role="none">
+        <div>作者B @authorB</div>
+        <div lang="zh" dir="auto"><span>2026新版X第二篇正文，确认后才能读。</span></div>
+        <a href="/authorB/status/2138143469185249699">2小时</a>
+      </article>
+    </div>
+  </main>
+</body>
+</html>"""
+        x2026.route("https://x.com/home", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8", body=x_2026_html))
+        x2026.goto("https://x.com/home")
+        inject_modular_content(x2026, force_x=True)
+        x2026.wait_for_timeout(60)
+
+        assert x2026.evaluate("() => window.__sendToContent({ type: 'READ_PAGE' })")["ok"]
+        first_2026 = x2026.evaluate("() => window.__lastUtterance.text")
+        assert "有什么新鲜事" not in first_2026 and "作者A" not in first_2026
+        assert "2026新版X第一篇正文" in first_2026
+        x2026.evaluate("() => window.__lastUtterance.onend()")
+        x2026.wait_for_timeout(30)
+        assert "读完这句必须暂停" in x2026.evaluate("() => window.__lastUtterance.text")
+        x2026.evaluate("() => window.__lastUtterance.onend()")
+        x2026.wait_for_timeout(40)
+        assert x2026.evaluate("() => window.__lastUtterance === null"), "2026 X DOM must auto-pause after post 1!"
+        assert x2026.evaluate("() => !document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-bar\"]').hidden")
+        x2026.evaluate("() => document.getElementById('__tts_reader_ui_host').shadowRoot.querySelector('[data-role=\"confirm-continue\"]').click()")
+        x2026.wait_for_timeout(40)
+        assert "2026新版X第二篇正文" in x2026.evaluate("() => window.__lastUtterance.text")
+        x2026.evaluate("() => window.__sendToContent({ type: 'STOP' })")
+        print("  [PASS] 2026 X production DOM (no data-testid) auto-pause E2E")
+
         # 3. Idle-tab beforeunload isolation: refreshing/unloading an idle tab MUST NOT call speechSynthesis.cancel()
         idle_page = context.new_page()
         idle_page.on("pageerror", lambda e: errors.append(str(e)))

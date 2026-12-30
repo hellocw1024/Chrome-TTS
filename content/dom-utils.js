@@ -120,17 +120,110 @@
     if (typeof document.caretPositionFromPoint === 'function') {
       const pos = document.caretPositionFromPoint(clientX, clientY);
       if (pos && pos.offsetNode) {
-        return { node: pos.offsetNode, offset: pos.offset || 0 };
+        return { node: pos.offsetNode, offset: pos.offset || 0, clientX, clientY };
       }
     }
     if (typeof document.caretRangeFromPoint === 'function') {
       const range = document.caretRangeFromPoint(clientX, clientY);
       if (range && range.startContainer) {
-        return { node: range.startContainer, offset: range.startOffset || 0 };
+        return { node: range.startContainer, offset: range.startOffset || 0, clientX, clientY };
       }
     }
     const el = document.elementFromPoint(clientX, clientY);
-    if (el) return { node: el, offset: 0 };
+    if (el) return { node: el, offset: 0, clientX, clientY };
+    return null;
+  }
+
+  function findCharOffsetByCoords(textNode, clientX, clientY) {
+    const raw = textNode.nodeValue || '';
+    const len = raw.length;
+    if (len <= 1) return 0;
+
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const fullRects = range.getClientRects();
+    for (let k = 0; k < fullRects.length; k++) {
+      const r = fullRects[k];
+      if (clientY >= r.top - 5 && clientY <= r.bottom + 5 && clientX > r.right + 10) {
+        return 0;
+      }
+    }
+
+    let bestOffset = 0;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < len; i++) {
+      if (/\s/.test(raw[i])) continue;
+      range.setStart(textNode, i);
+      range.setEnd(textNode, i + 1);
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) continue;
+
+      const dy = clientY < rect.top ? (rect.top - clientY) : (clientY > rect.bottom ? (clientY - rect.bottom) : 0);
+      const cx = (rect.left + rect.right) / 2;
+      const dx = Math.abs(clientX - cx);
+      const score = dy * 20 + dx;
+      if (score < bestScore) {
+        bestScore = score;
+        bestOffset = i;
+      }
+    }
+    return bestOffset;
+  }
+
+  function resolveStartPointByCoords(container, clientX, clientY) {
+    if (!container || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+
+    const walker = document.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          let cur = node.parentElement;
+          while (cur && cur !== container) {
+            if (isOwnUiElement(cur) || !isElementVisible(cur)) return NodeFilter.FILTER_REJECT;
+            cur = cur.parentElement;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }
+    );
+
+    const range = document.createRange();
+    let bestSameLine = null;
+    let bestSameLineScore = Infinity;
+    let firstBelow = null;
+    let firstBelowTop = Infinity;
+
+    let node = walker.nextNode();
+    while (node) {
+      range.selectNodeContents(node);
+      const rects = range.getClientRects();
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        if (!r || (r.width === 0 && r.height === 0)) continue;
+
+        if (clientY >= r.top - 5 && clientY <= r.bottom + 5) {
+          const dx = clientX < r.left ? (r.left - clientX) : (clientX > r.right ? (clientX - r.right) : 0);
+          if (dx < bestSameLineScore) {
+            bestSameLineScore = dx;
+            bestSameLine = node;
+          }
+        } else if (r.top > clientY + 5 && r.top < firstBelowTop) {
+          firstBelowTop = r.top;
+          firstBelow = node;
+        }
+      }
+      node = walker.nextNode();
+    }
+
+    if (bestSameLine) {
+      return { node: bestSameLine, offset: findCharOffsetByCoords(bestSameLine, clientX, clientY) };
+    }
+    if (firstBelow) {
+      return { node: firstBelow, offset: 0 };
+    }
     return null;
   }
 
@@ -217,6 +310,7 @@
     getAncestorSet,
     detectDarkSurface,
     getCaretPoint,
+    resolveStartPointByCoords,
     extractCleanNodeTextWithEmoji,
     copyTextToClipboard
   };

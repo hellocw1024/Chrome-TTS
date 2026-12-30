@@ -54,9 +54,26 @@
       });
     }
 
+    const neuSelect = $('neuTtsVoiceSelect');
+    if (neuSelect && Array.isArray(Settings.NEUTTS_VOICES)) {
+      neuSelect.innerHTML = '';
+      Settings.NEUTTS_VOICES.forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.label;
+        neuSelect.appendChild(opt);
+      });
+    }
+
     const datalist = $('aiVoicePresets');
     if (datalist) {
       datalist.innerHTML = '';
+      (Settings.NEUTTS_VOICES || []).forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.label = `NeuTTS · ${v.label}`;
+        datalist.appendChild(opt);
+      });
       const baseVoices = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
       baseVoices.forEach(id => {
         const opt = document.createElement('option');
@@ -136,9 +153,10 @@
 
     $('aiBaseUrlInput').value = s.aiBaseUrl || '';
     $('aiApiKeyInput').value = s.aiApiKey || '';
-    $('aiModelInput').value = s.aiModel || 'tts-1';
-    $('aiVoiceInput').value = s.aiVoice || 'alloy';
+    $('aiModelInput').value = s.aiModel || 'neutts-mini-1';
+    $('aiVoiceInput').value = s.aiVoice || 'mei';
     $('aiFallbackCheck').checked = Boolean(s.aiFallbackToNative);
+    updateAiPresetPills(s);
 
     $('codeBlockSelect').value = s.codeBlockMode || 'announce';
     $('cleanUrlsCheck').checked = Boolean(s.cleanUrls);
@@ -287,7 +305,30 @@
     }
   }
 
+  function updateAiPresetPills(s) {
+    const activePreset = Settings.detectAiPreset ? Settings.detectAiPreset(s) : '';
+    document.querySelectorAll('#aiPresetRow .preset-pill').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.preset === activePreset);
+    });
+    const isNeu = Settings.isNeuTtsSettings ? Settings.isNeuTtsSettings(s) : false;
+    const neuSelect = $('neuTtsVoiceSelect');
+    const voiceInput = $('aiVoiceInput');
+    if (neuSelect && voiceInput) {
+      neuSelect.hidden = !isNeu;
+      voiceInput.hidden = isNeu;
+      if (isNeu) {
+        const validIds = (Settings.NEUTTS_VOICES || []).map(v => v.id);
+        const curVoice = (s && s.aiVoice) || voiceInput.value || 'mei';
+        neuSelect.value = validIds.includes(curVoice) ? curVoice : 'mei';
+      }
+    }
+  }
+
   function scheduleAiFieldSave() {
+    updateAiPresetPills({
+      aiBaseUrl: $('aiBaseUrlInput').value,
+      aiModel: $('aiModelInput').value
+    });
     if (aiInputDebounce) clearTimeout(aiInputDebounce);
     aiInputDebounce = setTimeout(() => {
       updateSettingsLive({
@@ -457,7 +498,33 @@
       });
     }
 
+    // AI TTS 快捷预设（本地 NeuTTS Mini 1 / OpenAI TTS）
+    document.querySelectorAll('#aiPresetRow .preset-pill').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const preset = Settings.AI_TTS_PRESETS && Settings.AI_TTS_PRESETS[btn.dataset.preset];
+        if (!preset) return;
+        const patch = {
+          engine: 'openai',
+          aiBaseUrl: preset.aiBaseUrl,
+          aiModel: preset.aiModel,
+          aiVoice: preset.aiVoice
+        };
+        if (preset.id === 'neutts') {
+          patch.aiApiKey = '';
+        }
+        const next = await updateSettingsLive(patch);
+        renderSettingsToForm(next);
+        await syncSessionState();
+      });
+    });
+
     // AI TTS 配置输入
+    if ($('neuTtsVoiceSelect')) {
+      $('neuTtsVoiceSelect').addEventListener('change', (e) => {
+        $('aiVoiceInput').value = e.target.value;
+        updateSettingsLive({ aiVoice: e.target.value });
+      });
+    }
     ['aiBaseUrlInput', 'aiApiKeyInput', 'aiModelInput', 'aiVoiceInput'].forEach(id => {
       $(id).addEventListener('input', scheduleAiFieldSave);
     });
@@ -474,12 +541,19 @@
       resultEl.textContent = '正在请求测试音频...';
       $('testAiBtn').disabled = true;
 
+      const isNeu = Settings.isNeuTtsSettings && Settings.isNeuTtsSettings({
+        aiBaseUrl: $('aiBaseUrlInput').value.trim(),
+        aiModel: $('aiModelInput').value.trim()
+      });
+      const selectedVoice = (isNeu && $('neuTtsVoiceSelect'))
+        ? $('neuTtsVoiceSelect').value
+        : ($('aiVoiceInput').value.trim() || 'mei');
       const override = {
         engine: 'openai',
         aiBaseUrl: $('aiBaseUrlInput').value.trim(),
         aiApiKey: $('aiApiKeyInput').value.trim(),
-        aiModel: $('aiModelInput').value.trim() || 'tts-1',
-        aiVoice: $('aiVoiceInput').value.trim() || 'alloy',
+        aiModel: $('aiModelInput').value.trim() || 'neutts-mini-1',
+        aiVoice: selectedVoice,
         rate: parseFloat($('rateSlider').value) || 1.0
       };
       await updateSettingsLive(override);

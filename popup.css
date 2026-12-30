@@ -236,6 +236,37 @@ body {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.preset-pill {
+  border: 1px solid #d1d5db;
+  background: #f8fafc;
+  color: #475569;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.preset-pill:hover {
+  border-color: #1a73e8;
+  color: #1a73e8;
+}
+
+.preset-pill.active {
+  border-color: #ea580c;
+  background: #fff7ed;
+  color: #c2410c;
+  font-weight: 600;
+}
+
 .slider-group,
 .field-group {
   margin-bottom: 8px;

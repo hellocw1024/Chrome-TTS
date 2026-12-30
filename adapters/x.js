@@ -26,68 +26,112 @@
 
   function getDirectTweetTextElements(tweetArticle) {
     if (!tweetArticle) return [];
-    const all = Array.from(tweetArticle.querySelectorAll('[data-testid="tweetText"]'))
-      .filter(el => Dom.isElementVisible(el));
-    if (all.length <= 1) return all;
-    const primary = all.filter((el) => {
-      let cur = el.parentElement;
-      while (cur && cur !== tweetArticle) {
-        if (cur.getAttribute('role') === 'link' || cur.getAttribute('data-testid') === 'quoteTweet') {
-          return false;
+
+    const filterPrimary = (nodes) => {
+      if (nodes.length <= 1) return nodes;
+      const primary = nodes.filter((el) => {
+        let cur = el.parentElement;
+        while (cur && cur !== tweetArticle) {
+          if (cur.getAttribute('role') === 'link' || cur.getAttribute('data-testid') === 'quoteTweet') {
+            return false;
+          }
+          cur = cur.parentElement;
         }
-        cur = cur.parentElement;
-      }
-      return true;
-    });
-    return primary.length > 0 ? primary : [all[0]];
+        return true;
+      });
+      return primary.length > 0 ? primary : [nodes[0]];
+    };
+
+    const byTestId = Array.from(tweetArticle.querySelectorAll('[data-testid="tweetText"]'))
+      .filter(el => Dom.isElementVisible(el));
+    if (byTestId.length > 0) {
+      return filterPrimary(byTestId);
+    }
+
+    // 2026 X 生产环境移除了 data-testid="tweetText"，正文承载在带 lang 与 dir="auto" 的 div 中
+    const byLang = Array.from(tweetArticle.querySelectorAll('div[lang][dir="auto"], [lang][dir="auto"]'))
+      .filter(el => Dom.isElementVisible(el) && (el.innerText || '').trim().length > 0);
+    const topLevelLang = byLang.filter(el => !byLang.some(other => other !== el && other.contains(el)));
+    if (topLevelLang.length > 0) {
+      return filterPrimary(topLevelLang);
+    }
+
+    return [];
+  }
+
+  function getVisibleTweetArticles(primaryRoot) {
+    const byTestId = Array.from(primaryRoot.querySelectorAll('article[data-testid="tweet"]'))
+      .filter(el => Dom.isElementVisible(el));
+    if (byTestId.length > 0) return byTestId;
+
+    // 2026 X 生产环境移除了 data-testid="tweet"，每篇贴文仍为 <main> 下的顶层 <article>
+    const allArticles = Array.from(primaryRoot.querySelectorAll('article'))
+      .filter(el => Dom.isElementVisible(el));
+    return allArticles.filter(el => !allArticles.some(other => other !== el && other.contains(el)));
   }
 
   function findFocalXPost(startPoint = null) {
     if (!isXSite()) return null;
 
-    const primaryRoot = document.querySelector('[data-testid="primaryColumn"]') || document;
+    const primaryRoot = document.querySelector('[data-testid="primaryColumn"]') ||
+      document.querySelector('main') ||
+      document;
     const statusId = getXStatusIdFromUrl();
 
     let pageFocalArticle = null;
     const articleView = primaryRoot.querySelector('[data-testid="twitterArticleReadView"]');
     if (articleView && Dom.isElementVisible(articleView)) {
-      pageFocalArticle = articleView.closest('article[data-testid="tweet"]') || articleView;
+      pageFocalArticle = articleView.closest('article') || articleView;
     }
 
-    const visibleTweets = Array.from(primaryRoot.querySelectorAll('article[data-testid="tweet"]'))
-      .filter(el => Dom.isElementVisible(el));
+    const visibleTweets = getVisibleTweetArticles(primaryRoot);
 
     if (!pageFocalArticle && statusId && visibleTweets.length > 0) {
       pageFocalArticle = visibleTweets.find((t) =>
-        Boolean(t.querySelector(`a[href*="/status/${statusId}/analytics"], a[href*="/status/${statusId}"] time`))
+        Boolean(t.querySelector(`a[href*="/status/${statusId}/analytics"], a[href*="/status/${statusId}"] time, a[href$="/status/${statusId}"]`))
       ) || visibleTweets.find((t) =>
         Boolean(t.querySelector(`a[href*="/status/${statusId}"]`))
       ) || null;
     }
 
     if (!pageFocalArticle && visibleTweets.length > 0) {
-      pageFocalArticle = visibleTweets[0];
+      // 在信息流页（如 x.com/home），优先选择当前视口内可见的第一篇贴文，避免命中虚拟列表顶部滚出视口的缓存节点
+      pageFocalArticle = visibleTweets.find((t) => {
+        const rect = t.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > 20;
+      }) || visibleTweets[0];
     }
 
     if (startPoint && startPoint.node) {
       const startEl = startPoint.node.nodeType === Node.ELEMENT_NODE
         ? startPoint.node
         : startPoint.node.parentElement;
-      const clickedArticle = startEl && startEl.closest
-        ? startEl.closest('article[data-testid="tweet"], [data-testid="twitterArticleReadView"]')
+      let clickedArticle = startEl && startEl.closest
+        ? startEl.closest('article[data-testid="tweet"], [data-testid="twitterArticleReadView"], article')
         : null;
 
+      if (!clickedArticle && startEl && startEl.closest) {
+        const cell = startEl.closest('[data-testid="cellInnerDiv"], [role="article"]');
+        if (cell) {
+          clickedArticle = cell.querySelector('article[data-testid="tweet"], [data-testid="twitterArticleReadView"], article') ||
+            (cell.getAttribute('role') === 'article' ? cell : null);
+        }
+      }
+
+      if (!clickedArticle && Number.isFinite(startPoint.clientY) && visibleTweets.length > 0) {
+        clickedArticle = visibleTweets.find((t) => {
+          const r = t.getBoundingClientRect();
+          return r.height > 0 && startPoint.clientY >= r.top - 8 && startPoint.clientY <= r.bottom + 8;
+        }) || visibleTweets.find((t) => {
+          const r = t.getBoundingClientRect();
+          return r.height > 0 && r.top >= startPoint.clientY - 8;
+        }) || null;
+      }
+
       if (clickedArticle) {
-        const isBelowPageFocal = Boolean(
-          statusId &&
-          pageFocalArticle &&
-          clickedArticle !== pageFocalArticle &&
-          !pageFocalArticle.contains(clickedArticle) &&
-          (pageFocalArticle.compareDocumentPosition(clickedArticle) & Node.DOCUMENT_POSITION_FOLLOWING)
-        );
         return {
           container: clickedArticle,
-          isReplyStart: isBelowPageFocal,
+          isFeedPage: !statusId,
           primaryRoot
         };
       }
@@ -96,7 +140,7 @@
     if (!pageFocalArticle) return null;
     return {
       container: pageFocalArticle,
-      isReplyStart: false,
+      isFeedPage: !statusId,
       primaryRoot
     };
   }
@@ -144,7 +188,11 @@
         document.querySelector('[data-testid="twitter-article-title"]');
       const hasStart = Boolean(startPoint && startPoint.node);
       const startInTitle = hasStart && titleEl && titleEl.contains(startPoint.node);
-      const startInBody = hasStart && richView.contains(startPoint.node);
+      const startInBody = hasStart && (
+        richView.contains(startPoint.node) ||
+        (startPoint.node.nodeType === Node.ELEMENT_NODE && startPoint.node.contains(richView)) ||
+        (Number.isFinite(startPoint.clientY) && richView.getBoundingClientRect().top <= startPoint.clientY + 6)
+      );
 
       let titleDoc = { text: '', runs: [], codeNotices: [] };
       if (titleEl && Dom.isElementVisible(titleEl) && (!hasStart || startInTitle)) {
@@ -160,7 +208,9 @@
       let started = !(startPoint && startPoint.node);
       for (const tt of tweetTexts) {
         if (!started) {
-          if (tt.contains(startPoint.node)) {
+          const containsStart = tt.contains(startPoint.node);
+          const wrapsText = startPoint.node.nodeType === Node.ELEMENT_NODE && startPoint.node.contains(tt);
+          if (containsStart || wrapsText) {
             started = true;
             combined = Extractor.concatDocsWithNewline(combined, Extractor.extractReadableDoc(tt, startPoint, opts));
           } else if (startPoint.node.compareDocumentPosition(tt) & Node.DOCUMENT_POSITION_FOLLOWING) {
@@ -184,24 +234,43 @@
     const bodyDoc = extractSingleXTweetDoc(focal.container, startPoint, opts);
     if (!bodyDoc || !bodyDoc.text) return null;
 
-    const allTweets = Array.from(focal.primaryRoot.querySelectorAll('article[data-testid="tweet"]'))
-      .filter(el => Dom.isElementVisible(el));
+    const focalRect = focal.container.getBoundingClientRect();
+    const hasVisualLayout = focalRect && focalRect.height > 0;
 
-    let belowDoc = { text: '', runs: [], codeNotices: [] };
-    for (const t of allTweets) {
-      if (t === focal.container || focal.container.contains(t)) continue;
-      if (focal.container.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        const replyDoc = extractSingleXTweetDoc(t, null, opts);
-        if (replyDoc && replyDoc.text) {
-          belowDoc = Extractor.concatDocsWithNewline(belowDoc, replyDoc);
+    const allTweets = getVisibleTweetArticles(focal.primaryRoot)
+      .filter(el => el !== focal.container && !focal.container.contains(el));
+
+    const belowTweets = allTweets.filter((t) => {
+      if (hasVisualLayout) {
+        const r = t.getBoundingClientRect();
+        if (r && r.height > 0) {
+          return r.top >= focalRect.bottom - 10;
         }
+      }
+      return Boolean(focal.container.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    if (hasVisualLayout) {
+      belowTweets.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    }
+
+    const belowDocs = [];
+    let belowDoc = { text: '', runs: [], codeNotices: [] };
+    for (const t of belowTweets) {
+      const replyDoc = extractSingleXTweetDoc(t, null, opts);
+      if (replyDoc && replyDoc.text) {
+        belowDocs.push(replyDoc);
+        belowDoc = Extractor.concatDocsWithNewline(belowDoc, replyDoc);
       }
     }
 
     return {
       bodyDoc,
       belowDoc,
-      shouldPauseAfterBody: !focal.isReplyStart && Boolean(belowDoc.text),
+      belowDocs,
+      // 只要当前贴文正文之后还有下方贴文/评论，读完本贴正文即自动暂停；在主页信息流中每读完一篇贴文均暂停等待确认
+      shouldPauseAfterBody: belowDocs.length > 0,
+      pauseAfterEachBelow: Boolean(focal.isFeedPage),
       pauseBannerMessage: '📌 贴文正文已朗读完毕'
     };
   }

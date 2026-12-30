@@ -267,12 +267,79 @@
     let startOffset = 0;
 
     if (startPoint && startPoint.node) {
-      if (startPoint.node.nodeType === Node.TEXT_NODE) {
+      if (startPoint.node.nodeType === Node.TEXT_NODE && container.contains(startPoint.node)) {
+        const rawText = startPoint.node.nodeValue || '';
+        const rawOffset = Math.max(0, startPoint.offset || 0);
+        const tail = rawText.slice(rawOffset).trim();
+        const isTrailingPunctOnly = !tail || /^[。！？!?；;，,.\s]+$/.test(tail);
+        if (
+          isTrailingPunctOnly &&
+          Number.isFinite(startPoint.clientX) &&
+          Number.isFinite(startPoint.clientY)
+        ) {
+          const r = document.createRange();
+          r.selectNodeContents(startPoint.node);
+          const rects = r.getClientRects();
+          let clickedRightMargin = false;
+          for (let k = 0; k < rects.length; k++) {
+            const rect = rects[k];
+            if (startPoint.clientY >= rect.top - 5 && startPoint.clientY <= rect.bottom + 5 && startPoint.clientX > rect.right + 10) {
+              clickedRightMargin = true;
+              break;
+            }
+          }
+          startTextNode = startPoint.node;
+          startOffset = clickedRightMargin ? 0 : rawOffset;
+        } else {
+          startTextNode = startPoint.node;
+          startOffset = rawOffset;
+        }
+      } else if (
+        Number.isFinite(startPoint.clientX) &&
+        Number.isFinite(startPoint.clientY) &&
+        typeof Dom.resolveStartPointByCoords === 'function'
+      ) {
+        const resolved = Dom.resolveStartPointByCoords(container, startPoint.clientX, startPoint.clientY);
+        if (resolved && resolved.node) {
+          startTextNode = resolved.node;
+          startOffset = Math.max(0, resolved.offset || 0);
+        }
+      }
+
+      if (!startTextNode && startPoint.node.nodeType === Node.ELEMENT_NODE) {
+        const offset = Math.max(0, startPoint.offset || 0);
+        const children = startPoint.node.childNodes;
+        if (offset > 0 && offset < children.length) {
+          const child = children[offset];
+          if (child.nodeType === Node.TEXT_NODE && child.nodeValue && child.nodeValue.trim()) {
+            startTextNode = child;
+            startOffset = 0;
+          } else if (child.nodeType === Node.ELEMENT_NODE) {
+            startTextNode = findFirstTextNodeInOrAfter(child, container);
+            startOffset = 0;
+          }
+        } else if (offset > 0 && offset >= children.length) {
+          const cw = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+          let cn = cw.nextNode();
+          while (cn) {
+            if (cn.nodeValue && cn.nodeValue.trim()) {
+              const pos = startPoint.node.compareDocumentPosition(cn);
+              if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) && !startPoint.node.contains(cn)) {
+                startTextNode = cn;
+                startOffset = 0;
+                break;
+              }
+            }
+            cn = cw.nextNode();
+          }
+        }
+        if (!startTextNode) {
+          startTextNode = findFirstTextNodeInOrAfter(startPoint.node, container);
+          startOffset = 0;
+        }
+      } else if (!startTextNode && startPoint.node.nodeType === Node.TEXT_NODE) {
         startTextNode = startPoint.node;
         startOffset = Math.max(0, startPoint.offset || 0);
-      } else if (startPoint.node.nodeType === Node.ELEMENT_NODE) {
-        startTextNode = findFirstTextNodeInOrAfter(startPoint.node, container);
-        startOffset = 0;
       }
     }
 
